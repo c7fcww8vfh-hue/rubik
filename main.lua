@@ -1,13 +1,13 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v6 (Tọa độ tỉ lệ - Chuẩn Mobile)
+    🔥 NGPHU HUB - RUBIK v7 (PC Key + Khóa Mode + Nút Mobile)
     ========================================================
-    - Tên menu: NGPHU HUB - Rubik
-    - Dùng TỌA ĐỘ TỈ LỆ (Scale 0-1) cho từng phím
-    - Chạm Touch/Click trực tiếp -> KHÔNG bị chuyển sang PC
-    - Giữ nguyên nút di chuyển Mobile
-    - Tự quét đồng hồ -> về 0 là giải
-    - Hoạt động cả Huấn luyện lẫn PvP
+    - Giải bằng SendKeyEvent (như PC) -> chuẩn, mượt PvP
+    - KHÓA chế độ PC trong lúc Auto -> không chuyển PC/Mobile qua lại
+    - Có nút "📱 Chuyển sang Mobile" để mở lại nút di chuyển
+    - Tự quét đồng hồ về 0 -> giải
+    - Tự Backspace khi SAI
+    - Chỉnh thời gian 2s - 20s
     ========================================================
 ]]
 
@@ -15,6 +15,7 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -31,35 +32,14 @@ local State = {
     MaxTime = 20,
     LastSequence = "",
     LastSolveAt = 0,
+    PCModeLocked = false, -- true khi đang ép chế độ PC (ẩn TouchGui)
 }
 
--- ========================================================
--- 📐 TỌA ĐỘ TỈ LỆ CỦA CÁC PHÍM (Scale 0 -> 1)
--- ========================================================
--- Dựa vào ảnh màn hình game: bàn phím ảo tím chia 2 cụm
--- Cụm trái:  Q W E  (hàng trên) / A S D (hàng dưới)
--- Cụm phải:  I      (trên)       / J K L (dưới)
--- Bạn có thể tinh chỉnh lại các số này nếu lệch nhẹ.
-local KEY_POS = {
-    -- Cụm trái (2 hàng x 3 cột)
-    Q = { x = 0.115, y = 0.745 },
-    W = { x = 0.195, y = 0.745 },
-    E = { x = 0.275, y = 0.745 },
-
-    A = { x = 0.115, y = 0.845 },
-    S = { x = 0.195, y = 0.845 },
-    D = { x = 0.275, y = 0.845 },
-
-    -- Cụm phải
-    I = { x = 0.845, y = 0.745 },
-
-    J = { x = 0.755, y = 0.845 },
-    K = { x = 0.845, y = 0.845 },
-    L = { x = 0.925, y = 0.845 },
-
-    -- Nút Hủy (Backspace) màu cam góc phải trên
-    Huy = { x = 0.925, y = 0.745 },
-}
+-- Map ký tự -> KeyCode
+local KEY_MAP = {}
+for _, kc in pairs(Enum.KeyCode:GetEnumItems()) do
+    if #kc.Name == 1 then KEY_MAP[kc.Name:upper()] = kc end
+end
 
 -- ========================================================
 -- 🧰 UTILITIES
@@ -75,61 +55,67 @@ local function log(txt)
     end)
 end
 
--- Lấy kích thước màn hình hiện tại
-local function getScreenSize()
-    local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
-    if vp then return vp.X, vp.Y end
-    return 1920, 1080
-end
-
--- Chạm vào 1 điểm theo tỉ lệ màn hình (Scale 0-1)
-local function tapScaled(scaleX, scaleY)
-    local w, h = getScreenSize()
-    local px = math.floor(scaleX * w)
-    local py = math.floor(scaleY * h)
-
-    -- 1. Di chuyển + nhấn chuột (game mobile nhận như touch)
+local function pressKey(char, holdTime)
+    char = tostring(char):upper()
+    local kc = KEY_MAP[char]
+    if not kc then return end
     pcall(function()
-        VirtualInputManager:SendMouseMovementEvent(px, py, Vector3.new(0, 0, 0), true, game)
-        task.wait(0.015)
-        VirtualInputManager:SendMouseButtonEvent(px, py, 0, true, game, 0)
-        task.wait(0.03)
-        VirtualInputManager:SendMouseButtonEvent(px, py, 0, false, game, 0)
-    end)
-
-    -- 2. Dự phòng: Touch event (một số bản Delta cần)
-    pcall(function()
-        VirtualInputManager:SendTouchEvent(
-            Enum.UserInputType.Touch,
-            Vector3.new(px, py, 0),
-            Vector3.new(0, 0, 0),
-            true,
-            game
-        )
-        task.wait(0.03)
-        VirtualInputManager:SendTouchEvent(
-            Enum.UserInputType.Touch,
-            Vector3.new(px, py, 0),
-            Vector3.new(0, 0, 0),
-            false,
-            game
-        )
+        VirtualInputManager:SendKeyEvent(true, kc, false, game)
+        task.wait(holdTime or 0.03)
+        VirtualInputManager:SendKeyEvent(false, kc, false, game)
     end)
 end
 
--- Chạm vào 1 phím theo ký tự (dùng bảng KEY_POS)
-local function tapKey(key)
-    local pos = KEY_POS[key:upper()]
-    if not pos then
-        warn("[NGPHU HUB] Không có tọa độ cho phím: " .. tostring(key))
-        return false
-    end
-    tapScaled(pos.x, pos.y)
-    return true
+local function pressBackspace()
+    pcall(function()
+        local kc = Enum.KeyCode.Backspace
+        VirtualInputManager:SendKeyEvent(true, kc, false, game)
+        task.wait(0.04)
+        VirtualInputManager:SendKeyEvent(false, kc, false, game)
+    end)
 end
 
 -- ========================================================
--- 🔎 QUÉT ĐỒNG HỒ
+-- 🔒 CHẾ ĐỘ PC / MOBILE
+-- ========================================================
+-- Ẩn TouchGui -> game coi như PC (không vẽ nút di chuyển)
+local function lockPCMode()
+    if State.PCModeLocked then return end
+    State.PCModeLocked = true
+    pcall(function()
+        local touchGui = PlayerGui:FindFirstChild("TouchGui")
+        if touchGui and touchGui:IsA("ScreenGui") then
+            touchGui.Enabled = false
+        end
+        local coreTouch = CoreGui:FindFirstChild("TouchGui")
+        if coreTouch and coreTouch:IsA("ScreenGui") then
+            coreTouch.Enabled = false
+        end
+    end)
+    log("🔒 Đã khóa chế độ PC (ẩn TouchGui)")
+end
+
+-- Bật lại TouchGui -> về Mobile
+local function unlockToMobile()
+    State.PCModeLocked = false
+    pcall(function()
+        local touchGui = PlayerGui:FindFirstChild("TouchGui")
+        if touchGui and touchGui:IsA("ScreenGui") then
+            touchGui.Enabled = true
+        end
+        local coreTouch = CoreGui:FindFirstChild("TouchGui")
+        if coreTouch and coreTouch:IsA("ScreenGui") then
+            coreTouch.Enabled = true
+        end
+    end)
+    pcall(function()
+        GuiService:CloseInspectMenu()
+    end)
+    log("📱 Đã chuyển lại Mobile (hiện TouchGui)")
+end
+
+-- ========================================================
+-- 🔎 QUÉT MÀN HÌNH
 -- ========================================================
 local function scanTimer()
     local best = nil
@@ -160,9 +146,6 @@ local function scanTimer()
     return best
 end
 
--- ========================================================
--- 🔎 QUÉT CHUỖI PHÍM MỤC TIÊU (THANH TRÊN CÙNG)
--- ========================================================
 local function scanTargetSequence()
     local found = {}
     local function scan(parent)
@@ -197,9 +180,6 @@ local function scanTargetSequence()
     return seq
 end
 
--- ========================================================
--- 🔎 QUÉT "SAI" + TÌM NÚT HỦY
--- ========================================================
 local function scanWrongKey()
     local wrong = false
     local function scan(parent)
@@ -221,7 +201,7 @@ local function scanWrongKey()
 end
 
 -- ========================================================
--- 🚀 AUTO SOLVE
+-- 🚀 AUTO SOLVE (GỬI PHÍM PC)
 -- ========================================================
 local function doSolve(sequence)
     if State.Solving then return end
@@ -230,18 +210,15 @@ local function doSolve(sequence)
     local n = #sequence
     local total = math.clamp(State.TotalTime, State.MinTime, State.MaxTime)
     local delay = total / n
+    local hold = math.min(0.04, delay * 0.4)
 
-    log(string.format("▶️ Chạm %d phím trong %ds (%.3fs/phím)", n, total, delay))
+    log(string.format("▶️ Bấm %d phím trong %ds (%.3fs/phím)", n, total, delay))
     UpdateStatus(string.format("▶️ Đang giải (%d phím)", n))
 
     for i, key in ipairs(sequence) do
         if not State.Enabled then break end
-        local ok = tapKey(key)
-        if ok then
-            UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, key))
-        else
-            UpdateStatus(string.format("⚠️ Không có tọa độ phím %s", key))
-        end
+        pressKey(key, hold)
+        UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, key))
         task.wait(delay)
     end
 
@@ -253,14 +230,19 @@ end
 local function autoLoop()
     while true do
         if State.Enabled then
-            -- 1. Phát hiện SAI -> chạm nút Hủy (tọa độ cam)
+            -- Khóa PC mode khi auto chạy (chỉ 1 lần)
+            if not State.PCModeLocked then
+                lockPCMode()
+            end
+
+            -- Phát hiện SAI -> Backspace
             if not State.Solving and scanWrongKey() then
-                tapKey("Huy")
-                UpdateStatus("⚠️ SAI -> chạm Hủy")
+                pressBackspace()
+                UpdateStatus("⚠️ SAI -> Backspace")
                 task.wait(0.6)
             end
 
-            -- 2. Quét đồng hồ
+            -- Quét đồng hồ
             local timer = scanTimer()
             if timer then
                 UpdateStatus(string.format("⏱️ Đồng hồ: %.2fs", timer))
@@ -268,12 +250,11 @@ local function autoLoop()
                 UpdateStatus("🔍 Đang tìm đồng hồ...")
             end
 
-            -- 3. Đồng hồ về 0 -> giải
+            -- Đồng hồ về 0 -> giải
             if timer and timer <= 0.15 and not State.Solving and not State.Running then
                 task.wait(0.15)
                 local sequence = scanTargetSequence()
                 local seqStr = table.concat(sequence, "")
-
                 UpdateStatus(string.format("🔎 %d phím: %s", #sequence, seqStr))
 
                 if #sequence > 0 and (seqStr ~= State.LastSequence or (tick() - State.LastSolveAt) > 3) then
@@ -286,7 +267,6 @@ local function autoLoop()
         else
             UpdateStatus("💤 Auto đang TẮT")
         end
-
         task.wait(0.15)
     end
 end
@@ -327,7 +307,7 @@ OpenStroke.Transparency = 0.2
 
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 380)
+Menu.Size = UDim2.new(0, 280, 0, 390)
 Menu.Position = UDim2.new(0, 16, 0, 220)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -435,36 +415,24 @@ function UpdateStatus(txt)
     if Status then Status.Text = txt end
 end
 
--- Nút Test chạm từng phím
-local TestQBtn = Instance.new("TextButton")
-TestQBtn.Size = UDim2.new(1, -24, 0, 34)
-TestQBtn.Position = UDim2.new(0, 12, 0, 195)
-TestQBtn.BackgroundColor3 = Color3.fromRGB(70, 180, 120)
-TestQBtn.Text = "👆 Test chạm phím Q (góc trái trên)"
-TestQBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-TestQBtn.TextSize = 12
-TestQBtn.Font = Enum.Font.GothamMedium
-TestQBtn.AutoButtonColor = false
-TestQBtn.Parent = Menu
-Instance.new("UICorner", TestQBtn).CornerRadius = UDim.new(0, 8)
-
-local TestSeqBtn = Instance.new("TextButton")
-TestSeqBtn.Size = UDim2.new(1, -24, 0, 34)
-TestSeqBtn.Position = UDim2.new(0, 12, 0, 235)
-TestSeqBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
-TestSeqBtn.Text = "🧪 Test quét chuỗi trên màn hình"
-TestSeqBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-TestSeqBtn.TextSize = 12
-TestSeqBtn.Font = Enum.Font.GothamMedium
-TestSeqBtn.AutoButtonColor = false
-TestSeqBtn.Parent = Menu
-Instance.new("UICorner", TestSeqBtn).CornerRadius = UDim.new(0, 8)
+-- Nút chuyển sang Mobile
+local MobileBtn = Instance.new("TextButton")
+MobileBtn.Size = UDim2.new(1, -24, 0, 38)
+MobileBtn.Position = UDim2.new(0, 12, 0, 195)
+MobileBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
+MobileBtn.Text = "📱 Chuyển sang Mobile (mở nút di chuyển)"
+MobileBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+MobileBtn.TextSize = 12
+MobileBtn.Font = Enum.Font.GothamBold
+MobileBtn.AutoButtonColor = false
+MobileBtn.Parent = Menu
+Instance.new("UICorner", MobileBtn).CornerRadius = UDim.new(0, 8)
 
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 90)
-Hint.Position = UDim2.new(0, 12, 0, 278)
+Hint.Size = UDim2.new(1, -24, 0, 110)
+Hint.Position = UDim2.new(0, 12, 0, 240)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Bật AUTO 1 lần. Đồng hồ về 0 -> tự\nquét chuỗi & chạm tọa độ phím.\nNếu lệch, chỉnh bảng KEY_POS đầu script.\nKhông dùng phím PC -> giữ nút Mobile."
+Hint.Text = "💡 Bật AUTO để khóa chế độ PC & giải.\nĐồng hồ về 0 -> tự bấm phím.\nKhi muốn chơi mobile bình thường:\nBấm nút 📱 phía trên (sẽ tắt AUTO & hiện nút di chuyển)."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -609,7 +577,7 @@ AutoToggle.MouseButton1Click:Connect(function()
     if State.Enabled then
         AutoToggle.Text = "▶ AUTO: BẬT (Đang chạy)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
-        log("✅ Auto đã BẬT - Chờ đồng hồ về 0...")
+        log("✅ Auto đã BẬT - Khóa PC mode & chờ đồng hồ về 0...")
     else
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
@@ -617,14 +585,16 @@ AutoToggle.MouseButton1Click:Connect(function()
     end
 end)
 
-TestQBtn.MouseButton1Click:Connect(function()
-    tapKey("Q")
-    UpdateStatus("👆 Đã chạm phím Q tại tọa độ tỉ lệ")
-end)
-
-TestSeqBtn.MouseButton1Click:Connect(function()
-    local sequence = scanTargetSequence()
-    UpdateStatus(string.format("🔎 %d phím: %s", #sequence, table.concat(sequence, " ")))
+MobileBtn.MouseButton1Click:Connect(function()
+    -- Tắt AUTO nếu đang bật
+    if State.Enabled then
+        State.Enabled = false
+        AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
+        AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+    end
+    -- Mở lại Mobile
+    unlockToMobile()
+    UpdateStatus("📱 Đã chuyển sang Mobile!")
 end)
 
 -- ========================================================
@@ -632,4 +602,4 @@ end)
 -- ========================================================
 task.spawn(autoLoop)
 
-log("✅ NGPHU HUB - Rubik v6 (Tọa độ tỉ lệ) đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v7 đã load! Bấm 🔥 để mở menu.")
