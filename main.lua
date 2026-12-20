@@ -1,13 +1,13 @@
---[[
+ --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v2 (Fix Mobile Controls)
+    🔥 NGPHU HUB - RUBIK v3 (Fix Mobile Controls Safe)
     ========================================================
     - Tên menu: NGPHU HUB - Rubik
     - Bật 1 lần là chạy tự động
     - Tự quét đồng hồ đếm ngược -> về 0 là giải
     - Tự đọc chuỗi phím mỗi ván
     - Tự bấm Backspace nếu SAI CHÌA KHÓA
-    - FIX: Tự mở lại nút di chuyển Mobile sau khi tắt Auto
+    - FIX: Tự mở lại nút di chuyển Mobile (an toàn, không click ảo)
     - Đã xoá chức năng Test Backspace
     ========================================================
 ]]
@@ -16,7 +16,6 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local CoreGui = game:GetService("CoreGui")
-local RunService = game:GetService("RunService")
 local GuiService = game:GetService("GuiService")
 
 local LocalPlayer = Players.LocalPlayer
@@ -35,7 +34,6 @@ local State = {
     LastMoves = "",
     LastSolveAt = 0,
     DetectedTimer = nil,
-    WaitingForStart = false,
 }
 
 local KEY_MAP = {}
@@ -173,67 +171,57 @@ local function scanWrongKey()
 end
 
 -- ========================================================
--- 📱 FIX MOBILE CONTROLS
+-- 📱 FIX MOBILE CONTROLS (SAFE)
 -- ========================================================
--- Game tưởng là PC vì VirtualInputManager gửi phím.
--- Khi tắt Auto, ta ép lại chế độ Mobile để hiện joystick + nút nhảy.
+-- Chỉ ép bật lại TouchGui, KHÔNG gửi click ảo.
 local function restoreMobileControls()
+    local restored = false
+
+    -- 1. Bật lại TouchGui trong PlayerGui (chứa joystick + nhảy)
     pcall(function()
-        -- 1. Đóng menu kiểm tra của Roblox (nếu có)
-        GuiService:CloseInspectMenu()
+        local touchGui = PlayerGui:FindFirstChild("TouchGui")
+        if touchGui and touchGui:IsA("ScreenGui") then
+            touchGui.Enabled = true
+            restored = true
+        end
     end)
 
+    -- 2. Bật lại TouchGui trong CoreGui (nếu có)
     pcall(function()
-        -- 2. Reset trạng thái input bằng cách gửi 1 lần "bấm" vào vùng trống
-        --    để game nhận lại TouchEnabled
-        UserInputService.MouseIconEnabled = false
+        local coreTouch = CoreGui:FindFirstChild("TouchGui")
+        if coreTouch and coreTouch:IsA("ScreenGui") then
+            coreTouch.Enabled = true
+            restored = true
+        end
     end)
 
+    -- 3. Bật lại các GuiObject con bên trong TouchGui
     pcall(function()
-        -- 3. Tìm TouchGui (chứa joystick + nút nhảy trên mobile)
         local touchGui = PlayerGui:FindFirstChild("TouchGui")
         if touchGui then
-            touchGui.Enabled = true
-            -- Bật lại toàn bộ con bên trong
-            for _, child in ipairs(touchGui:GetDescendants()) do
-                if child:IsA("GuiObject") then
-                    child.Visible = true
+            for _, d in ipairs(touchGui:GetDescendants()) do
+                if d:IsA("GuiObject") then
+                    d.Visible = true
                 end
             end
         end
     end)
 
+    -- 4. Đóng inspect menu nếu đang mở
     pcall(function()
-        -- 4. TouchControlFrame nằm trong CoreGui (nếu có)
-        local touchFrame = CoreGui:FindFirstChild("TouchGui")
-        if touchFrame then
-            touchFrame.Enabled = true
-        end
+        GuiService:CloseInspectMenu()
     end)
 
+    -- 5. Reset trạng thái chuột (nếu bị kẹt do input PC)
     pcall(function()
-        -- 5. Reset trạng thái thiết bị để game nhận lại là Touch
-        --    (một số game kiểm tra UserInputService.TouchEnabled)
-        local uis = UserInputService
-        -- Gửi 1 input touch ảo ở góc màn hình để game kích hoạt lại UI mobile
-        local vim = VirtualInputManager
-        vim:SendMouseButtonEvent(10, 10, 0, true, game, 0)
-        task.wait(0.05)
-        vim:SendMouseButtonEvent(10, 10, 0, false, game, 0)
+        UserInputService.MouseIconEnabled = true
     end)
 
-    pcall(function()
-        -- 6. Reset Character để game vẽ lại controls
-        local char = LocalPlayer.Character
-        if char then
-            local humanoid = char:FindFirstChildOfClass("Humanoid")
-            if humanoid then
-                -- Không reset nhân vật, chỉ đảm bảo trạng thái bình thường
-            end
-        end
-    end)
-
-    log("📱 Đã khôi phục nút di chuyển Mobile!")
+    if restored then
+        log("📱 Đã khôi phục nút di chuyển Mobile!")
+    else
+        log("⚠️ Không tìm thấy TouchGui để khôi phục!")
+    end
 end
 
 -- ========================================================
@@ -336,7 +324,7 @@ OpenStroke.Transparency = 0.2
 
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 310)
+Menu.Size = UDim2.new(0, 280, 0, 340)
 Menu.Position = UDim2.new(0, 16, 0, 220)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -446,11 +434,24 @@ function UpdateStatus(txt)
     end
 end
 
+-- Nút Fix Mobile thủ công
+local FixMobileBtn = Instance.new("TextButton")
+FixMobileBtn.Size = UDim2.new(1, -24, 0, 34)
+FixMobileBtn.Position = UDim2.new(0, 12, 0, 195)
+FixMobileBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
+FixMobileBtn.Text = "🔄 Khôi phục nút di chuyển Mobile"
+FixMobileBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+FixMobileBtn.TextSize = 12
+FixMobileBtn.Font = Enum.Font.GothamMedium
+FixMobileBtn.AutoButtonColor = false
+FixMobileBtn.Parent = Menu
+Instance.new("UICorner", FixMobileBtn).CornerRadius = UDim.new(0, 8)
+
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 100)
-Hint.Position = UDim2.new(0, 12, 0, 195)
+Hint.Size = UDim2.new(1, -24, 0, 75)
+Hint.Position = UDim2.new(0, 12, 0, 238)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Hướng dẫn:\n• Bật AUTO 1 lần\n• Chỉnh thời gian giải (2-20s)\n• Script tự quét đồng hồ đếm ngược\n• Đồng hồ về 0 -> tự động giải\n• Tắt AUTO -> tự mở lại nút di chuyển Mobile"
+Hint.Text = "💡 Bật AUTO 1 lần, chỉnh thời gian (2-20s).\nTắt AUTO -> tự khôi phục nút Mobile.\nNếu nút vẫn mất, bấm nút xanh trên."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -588,7 +589,7 @@ MinBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ========================================================
--- 🔘 AUTO TOGGLE + FIX MOBILE
+-- 🔘 BUTTON EVENTS
 -- ========================================================
 AutoToggle.MouseButton1Click:Connect(function()
     State.Enabled = not State.Enabled
@@ -599,12 +600,15 @@ AutoToggle.MouseButton1Click:Connect(function()
     else
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
-        State.Stop = true
         log("⛔ Auto đã TẮT")
-        -- FIX: khôi phục nút di chuyển Mobile
         task.wait(0.2)
         restoreMobileControls()
     end
+end)
+
+FixMobileBtn.MouseButton1Click:Connect(function()
+    restoreMobileControls()
+    UpdateStatus("📱 Đã khôi phục nút Mobile!")
 end)
 
 -- ========================================================
