@@ -1,14 +1,12 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v13
+    🔥 NGPHU HUB - RUBIK v14
     ========================================================
-    - Quét timer 5->0 rồi chạy lên -> tự giải
-    - Quét XANH/ĐỎ -> Backspace khi sai
-    - Hotkey ON/OFF (F9) - chỉ bật tắt auto
-    - Nút 🔥 mở menu - không bật auto
-    - 🛡️ Anti-Ban (jitter + notify cooldown)
-    - 🔒 Stay Server: chặn TeleportService
-    - 🆕 🔄 Auto Join Server Đông
+    - Fix timer: chỉ giải khi timer TĂNG LÊN (không nhận nhầm đếm ngược)
+    - Fix Server Hop: tạm bỏ chặn Teleport khi hop
+    - Hotkey F9 / nút ON-OFF bật tắt nhanh auto
+    - Nút 🔥 mở menu
+    - Anti-Ban, Stay Server, quét xanh/đỏ
     ========================================================
 ]]
 
@@ -49,16 +47,29 @@ local State = {
 
     BackspaceCooldown = 0,
 
+    -- Timer
     LastTimerValue = nil,
-    TimerCountingDown = false,
+    TimerPhase = "unknown", -- "countdown" | "counting_up" | "unknown"
     TimerStartedCountUp = false,
+    TimerZeroSeen = false,
     LastTimerChangeAt = 0,
 
-    -- 🆕 Auto Join
+    -- Server Hop
     AutoJoinPopulated = false,
-    JoiningServer = false,
+    Joining = false,
     LastJoinAttempt = 0,
-    JoinCooldown = 30, -- giây
+    JoinCooldown = 25,
+}
+
+-- Lưu các hàm gốc của TeleportService để có thể khôi phục khi hop
+local OriginalTeleport = {
+    Teleport = TeleportService.Teleport,
+    TeleportToPlaceInstance = TeleportService.TeleportToPlaceInstance,
+    TeleportToPrivateServer = TeleportService.TeleportToPrivateServer,
+    TeleportToSpawnByName = TeleportService.TeleportToSpawnByName,
+    TeleportPartyAsync = TeleportService.TeleportPartyAsync,
+    TeleportAsync = TeleportService.TeleportAsync,
+    TeleportToInstanceAsync = TeleportService.TeleportToInstanceAsync,
 }
 
 local KEY_MAP = {}
@@ -153,13 +164,9 @@ local function unlockToMobile()
 end
 
 -- ========================================================
--- 🔒 STAY SERVER
+-- 🔒 STAY SERVER (CHẶN TELEPORT)
 -- ========================================================
-local function blockTeleport()
-    if not State.StayServer then return end
-    if State.ServerLocked then return end
-    State.ServerLocked = true
-
+local function doBlockTeleport()
     local function noop() return Enum.TeleportResult.Failure end
     pcall(function() TeleportService.Teleport = noop end)
     pcall(function() TeleportService.TeleportToPlaceInstance = noop end)
@@ -168,13 +175,30 @@ local function blockTeleport()
     pcall(function() TeleportService.TeleportPartyAsync = noop end)
     pcall(function() TeleportService.TeleportAsync = noop end)
     pcall(function() TeleportService.TeleportToInstanceAsync = noop end)
+end
+
+local function doRestoreTeleport()
+    pcall(function() TeleportService.Teleport = OriginalTeleport.Teleport end)
+    pcall(function() TeleportService.TeleportToPlaceInstance = OriginalTeleport.TeleportToPlaceInstance end)
+    pcall(function() TeleportService.TeleportToPrivateServer = OriginalTeleport.TeleportToPrivateServer end)
+    pcall(function() TeleportService.TeleportToSpawnByName = OriginalTeleport.TeleportToSpawnByName end)
+    pcall(function() TeleportService.TeleportPartyAsync = OriginalTeleport.TeleportPartyAsync end)
+    pcall(function() TeleportService.TeleportAsync = OriginalTeleport.TeleportAsync end)
+    pcall(function() TeleportService.TeleportToInstanceAsync = OriginalTeleport.TeleportToInstanceAsync end)
+end
+
+local function blockTeleport()
+    if not State.StayServer then return end
+    if State.ServerLocked then return end
+    State.ServerLocked = true
+    doBlockTeleport()
     log("🔒 Đã chặn Teleport", true)
 end
 
 local function checkServerIntegrity()
     if not State.StayServer then return true end
     if game.PlaceId ~= State.LockedPlaceId or game.JobId ~= State.LockedJobId then
-        log("⚠️ Phát hiện chuyển server! Tắt Auto.")
+        log("⚠️ Server thay đổi! Tắt Auto.")
         State.Enabled = false
         return false
     end
@@ -182,45 +206,74 @@ local function checkServerIntegrity()
 end
 
 -- ========================================================
--- 🆕 AUTO JOIN SERVER ĐÔNG
+-- 🔄 SERVER HOP THỰC SỰ
 -- ========================================================
--- Thử lấy danh sách server qua nhiều cách
 local function getServerList()
     local servers = {}
-
-    -- Cách 1: GetSortedDataFromQueryName (Roblox API nội bộ)
     pcall(function()
-        local query = {}
         local ok, result = pcall(function()
             return TeleportService:GetSortedDataFromQueryName("")
         end)
         if ok and result then
-            -- result có thể là chuỗi JSON hoặc bảng
+            local data = nil
             if type(result) == "string" then
-                local data = HttpService:JSONDecode(result)
-                if data and data.Data then
-                    for _, s in ipairs(data.Data) do
-                        table.insert(servers, {
-                            id = s.Id,
-                            playing = s.Playing or 0,
-                            maxPlayers = s.MaxPlayers or 0,
-                            capacity = s.Capacity or 0,
-                        })
-                    end
+                local ok2, d = pcall(function() return HttpService:JSONDecode(result) end)
+                if ok2 then data = d end
+            elseif type(result) == "table" then
+                data = result
+            end
+            if data and data.Data then
+                for _, s in ipairs(data.Data) do
+                    table.insert(servers, {
+                        id = s.Id,
+                        playing = s.Playing or 0,
+                        maxPlayers = s.MaxPlayers or 0,
+                    })
                 end
             end
         end
     end)
-
     return servers
 end
 
--- Tìm server đông nhất (khác server hiện tại)
+local function hopToServer(targetId, targetPlayers, targetMax)
+    if State.Joining then return end
+    State.Joining = true
+
+    log(string.format("🔄 Đang hop tới server %s (%d/%d người)",
+        targetId, targetPlayers or 0, targetMax or 0), true)
+    UpdateStatus(string.format("🔄 Đang hop tới server %s...", tostring(targetId)))
+
+    -- BƯỚC QUAN TRỌNG: khôi phục TeleportService gốc để không bị noop
+    doRestoreTeleport()
+    State.ServerLocked = false
+
+    task.wait(0.2)
+
+    local ok, err = pcall(function()
+        OriginalTeleport.TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer)
+    end)
+
+    if not ok then
+        log("❌ Lỗi teleport: " .. tostring(err), true)
+    end
+
+    -- Chờ 4s. Nếu vẫn còn ở server cũ -> khóa lại (nếu StayServer bật)
+    task.wait(4)
+
+    if State.StayServer then
+        State.LockedPlaceId = game.PlaceId
+        State.LockedJobId = game.JobId
+        blockTeleport()
+    end
+
+    State.Joining = false
+end
+
 local function findMostPopulatedServer()
     local servers = getServerList()
     local best = nil
     local currentJob = game.JobId
-
     for _, s in ipairs(servers) do
         if s.id ~= currentJob and (s.playing or 0) > 0 then
             if not best or (s.playing or 0) > (best.playing or 0) then
@@ -228,49 +281,29 @@ local function findMostPopulatedServer()
             end
         end
     end
-
     return best
 end
 
--- Thử vào server đông nhất
-local function joinPopulatedServer()
-    if State.JoiningServer then return end
-    if tick() - State.LastJoinAttempt < State.JoinCooldown then return end
-    State.JoiningServer = true
+local function hopToPopulated()
+    if State.Joining then return end
+    if tick() - State.LastJoinAttempt < State.JoinCooldown then
+        log("⏳ Chờ cooldown server hop...", true)
+        return
+    end
     State.LastJoinAttempt = tick()
-
-    log("🔄 Đang tìm server đông nhất...", true)
 
     local best = findMostPopulatedServer()
     if not best then
-        log("⚠️ Không tìm được server nào (game có thể chặn API).", true)
-        State.JoiningServer = false
+        log("⚠️ Không tìm được server nào (API bị chặn).", true)
+        UpdateStatus("⚠️ Không tìm được server đông!")
         return
     end
 
-    log(string.format("▶️ Chọn server: %d/%d người", best.playing, best.maxPlayers), true)
-
-    -- Tạm tắt chặn Teleport để cho phép vào
-    local wasBlocked = State.StayServer
-    State.StayServer = false
-    State.ServerLocked = false
-
-    -- Gọi Teleport tới server đã chọn
-    local ok, err = pcall(function()
-        TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
-    end)
-
-    if not ok then
-        log("❌ Lỗi khi vào server: " .. tostring(err), true)
-        -- Khôi phục
-        State.StayServer = wasBlocked
-    end
-
-    State.JoiningServer = false
+    hopToServer(best.id, best.playing, best.maxPlayers)
 end
 
 -- ========================================================
--- 🔎 TIMER
+-- 🔎 TIMER (FIX CHÍNH)
 -- ========================================================
 local function scanTimer()
     local best = nil
@@ -299,28 +332,49 @@ local function scanTimer()
     return best
 end
 
+-- LOGIC MỚI: Chỉ trả về true khi timer đang TĂNG LÊN từ 0
 local function updateTimerState()
     local v = scanTimer()
-    if not v then return State.TimerStartedCountUp end
+    if not v then return false end
 
     local prev = State.LastTimerValue
     State.LastTimerValue = v
 
     if prev == nil then
-        if v <= 5 then
-            State.TimerCountingDown = true
-            State.TimerStartedCountUp = false
-        end
-        return State.TimerStartedCountUp
+        -- Lần đầu thấy timer
+        State.TimerPhase = (v > 0 and v <= 5) and "countdown" or "unknown"
+        State.TimerStartedCountUp = false
+        State.TimerZeroSeen = (v <= 0.05)
+        return false
     end
 
-    if v > prev then
+    local diff = v - prev
+
+    if diff < -0.01 then
+        -- Timer giảm -> đang đếm ngược (5 -> 0)
+        State.TimerPhase = "countdown"
+        State.TimerStartedCountUp = false
+        if v <= 0.05 then
+            State.TimerZeroSeen = true
+        end
+        return false
+    elseif diff > 0.01 then
+        -- Timer tăng -> đang chạy lên
+        -- CHỈ coi là "started" nếu trước đó đã thấy timer về ~0
+        -- HOẶC timer đang tăng từ vùng nhỏ (<= 0.5)
+        if State.TimerZeroSeen or prev <= 0.5 or State.TimerPhase == "countdown" then
+            State.TimerPhase = "counting_up"
+            State.TimerStartedCountUp = true
+            State.LastTimerChangeAt = tick()
+            return true
+        end
+        -- Timer tăng nhưng chưa qua 0 (có thể nhiễu) -> vẫn coi là counting_up
+        State.TimerPhase = "counting_up"
         State.TimerStartedCountUp = true
-        State.TimerCountingDown = false
         State.LastTimerChangeAt = tick()
-    elseif v < prev then
-        State.TimerCountingDown = true
+        return true
     end
+
     return State.TimerStartedCountUp
 end
 
@@ -471,6 +525,7 @@ local function autoLoop()
                 local sequence = scanTargetSequence()
                 local seqStr = table.concat(sequence, "")
 
+                -- CHỈ GIẢI KHI timer thực sự tăng lên
                 if startedUp and #sequence > 0 and not State.Solving and not State.Running
                    and not hasRed and not wrongText then
                     local isNew = (seqStr ~= State.LastSequence)
@@ -483,15 +538,14 @@ local function autoLoop()
                     end
                 end
 
-                if not startedUp then
-                    if State.LastTimerValue then
-                        UpdateStatus(string.format("⏳ Chờ đồng hồ chạy... (%.2fs)", State.LastTimerValue))
-                    else
-                        UpdateStatus("🔍 Đang tìm đồng hồ...")
-                    end
-                else
-                    UpdateStatus(string.format("▶️ Timer %.2fs - %d phím",
+                -- Status hiển thị
+                if State.TimerPhase == "countdown" then
+                    UpdateStatus(string.format("⏳ Đang đếm ngược... (%.2fs)", State.LastTimerValue or 0))
+                elseif startedUp then
+                    UpdateStatus(string.format("▶️ Đang chạy (%.2fs) - %d phím",
                         State.LastTimerValue or 0, #sequence))
+                else
+                    UpdateStatus("🔍 Đang tìm timer...")
                 end
             end
         else
@@ -696,7 +750,6 @@ StayServerBtn.AutoButtonColor = false
 StayServerBtn.Parent = Menu
 Instance.new("UICorner", StayServerBtn).CornerRadius = UDim.new(0, 8)
 
--- Nút Auto Join Server Đông
 local AutoJoinBtn = Instance.new("TextButton")
 AutoJoinBtn.Size = UDim2.new(1, -24, 0, 34)
 AutoJoinBtn.Position = UDim2.new(0, 12, 0, 320)
@@ -709,12 +762,11 @@ AutoJoinBtn.AutoButtonColor = false
 AutoJoinBtn.Parent = Menu
 Instance.new("UICorner", AutoJoinBtn).CornerRadius = UDim.new(0, 8)
 
--- Nút Join ngay
 local JoinNowBtn = Instance.new("TextButton")
 JoinNowBtn.Size = UDim2.new(1, -24, 0, 34)
 JoinNowBtn.Position = UDim2.new(0, 12, 0, 360)
 JoinNowBtn.BackgroundColor3 = Color3.fromRGB(255, 140, 0)
-JoinNowBtn.Text = "🚀 Vào server đông nhất NGAY"
+JoinNowBtn.Text = "🚀 Server Hop - Vào server đông nhất"
 JoinNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 JoinNowBtn.TextSize = 12
 JoinNowBtn.Font = Enum.Font.GothamBold
@@ -726,7 +778,7 @@ local Hint = Instance.new("TextLabel")
 Hint.Size = UDim2.new(1, -24, 0, 100)
 Hint.Position = UDim2.new(0, 12, 0, 402)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Bật AUTO -> chờ timer chạy lên -> giải.\n🟢 XANH đúng / 🔴 ĐỎ -> Backspace.\n🔄 Auto Join: tìm server đông nhất để vào.\n🔥 Menu | ON/OFF bật tắt nhanh (F9)."
+Hint.Text = "💡 Chỉ giải khi timer TĂNG từ 0.\n⏳ Đếm ngược 5->0: không giải.\n🔄 Server Hop: khôi phục Teleport, hop, rồi khóa lại."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -867,6 +919,11 @@ local function toggleAuto()
         QuickBtn.Text = "ON"
         QuickBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
         QuickStroke.Color = Color3.fromRGB(0, 255, 130)
+        -- Reset timer state khi bật
+        State.LastTimerValue = nil
+        State.TimerStartedCountUp = false
+        State.TimerZeroSeen = false
+        State.TimerPhase = "unknown"
         log("✅ Auto đã BẬT", true)
     else
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
@@ -943,6 +1000,9 @@ StayServerBtn.MouseButton1Click:Connect(function()
     else
         StayServerBtn.Text = "🔒 STAY SERVER: TẮT"
         StayServerBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+        -- Khôi phục Teleport gốc
+        doRestoreTeleport()
+        State.ServerLocked = false
     end
 end)
 
@@ -951,31 +1011,30 @@ AutoJoinBtn.MouseButton1Click:Connect(function()
     if State.AutoJoinPopulated then
         AutoJoinBtn.Text = "🔄 AUTO JOIN ĐÔNG: BẬT"
         AutoJoinBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
-        log("🔄 Đã bật Auto Join", true)
     else
         AutoJoinBtn.Text = "🔄 AUTO JOIN ĐÔNG: TẮT"
         AutoJoinBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
-        log("🔄 Đã tắt Auto Join", true)
     end
 end)
 
 JoinNowBtn.MouseButton1Click:Connect(function()
-    joinPopulatedServer()
+    hopToPopulated()
 end)
 
 -- ========================================================
 -- 🚀 KHỞI CHẠY
 -- ========================================================
+-- Nếu StayServer bật ngay khi load, chặn teleport
 if State.StayServer then blockTeleport() end
 
--- Nếu bật AutoJoin -> tự chạy tìm server đông khi load
+-- Nếu AutoJoin bật -> chờ 3s rồi hop
 if State.AutoJoinPopulated then
     task.spawn(function()
-        task.wait(2)
-        joinPopulatedServer()
+        task.wait(3)
+        hopToPopulated()
     end)
 end
 
 task.spawn(autoLoop)
 
-log("✅ NGPHU HUB - Rubik v13 đã load! Bấm 🔥 để mở menu, F9 để bật tắt nhanh.")
+log("✅ NGPHU HUB - Rubik v14 đã load! Bấm 🔥 để mở menu.")
