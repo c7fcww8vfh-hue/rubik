@@ -1,13 +1,13 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v4 (Touch Tap - Không dùng phím PC)
+    🔥 NGPHU HUB - RUBIK v5 (Mobile Touch chuẩn - Fix PvP)
     ========================================================
     - Tên menu: NGHU HUB - Rubik
-    - Bật 1 lần là chạy tự động
     - Tự quét đồng hồ đếm ngược -> về 0 là giải
-    - TỰ QUÉT NÚT PHÍM TRÊN MÀN HÌNH & CHẠM TRỰC TIẾP (Touch)
-    - Hoạt động cả PvP (đấu người chơi) lẫn Huấn luyện
-    - Không giả lập phím PC -> KHÔNG mất nút di chuyển Mobile
+    - Quét CHUỖI PHÍM CẦN BẤM ở thanh trên cùng
+    - Tìm & CHẠM trực tiếp vào nút bàn phím tím bên dưới
+    - Không dùng phím PC -> giữ nút di chuyển Mobile
+    - Hoạt động cả PvP
     ========================================================
 ]]
 
@@ -29,7 +29,7 @@ local State = {
     TotalTime = 8,
     MinTime = 2,
     MaxTime = 20,
-    LastMoves = "",
+    LastSequence = "",
     LastSolveAt = 0,
     DetectedTimer = nil,
 }
@@ -48,44 +48,52 @@ local function log(txt)
     end)
 end
 
--- Giả lập CHẠM (Touch Tap) vào tọa độ X, Y trên màn hình
--- Dùng cho game mobile/PvP nhận input trực tiếp từ màn hình
-local function touchTap(x, y)
-    pcall(function()
-        -- 1. Gửi sự kiện Touch
-        VirtualInputManager:SendTouchEvent(
-            Enum.UserInputType.Touch,
-            Vector3.new(x, y, 0),
-            Vector3.new(0, 0, 0),
-            true,
-            game
-        )
-        task.wait(0.02)
-        VirtualInputManager:SendTouchEvent(
-            Enum.UserInputType.Touch,
-            Vector3.new(x, y, 0),
-            Vector3.new(0, 0, 0),
-            false,
-            game
-        )
-    end)
+-- CHẠM CHUẨN MOBILE: MouseMove -> MouseDown -> wait -> MouseUp
+-- + fallback TouchEvent
+local function tapScreen(x, y)
+    local ok = pcall(function()
+        -- 1. Di chuyển tới tọa độ trước (quan trọng cho một số game)
+        VirtualInputManager:SendMouseMovementEvent(x, y, Vector3.new(0, 0, 0), true, game)
+        task.wait(0.015)
 
-    -- Dự phòng: gửi Mouse Button Event (một số game mobile dùng chuột ảo)
-    pcall(function()
+        -- 2. Nhấn xuống
         VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
-        task.wait(0.02)
+        task.wait(0.03)
+
+        -- 3. Nhả lên
         VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
     end)
+
+    -- Fallback Touch (dùng cho game check TouchEnabled)
+    if not ok then
+        pcall(function()
+            VirtualInputManager:SendTouchEvent(
+                Enum.UserInputType.Touch,
+                Vector3.new(x, y, 0),
+                Vector3.new(0, 0, 0),
+                true,
+                game
+            )
+            task.wait(0.03)
+            VirtualInputManager:SendTouchEvent(
+                Enum.UserInputType.Touch,
+                Vector3.new(x, y, 0),
+                Vector3.new(0, 0, 0),
+                false,
+                game
+            )
+        end)
+    end
 end
 
--- Giả lập chạm vào 1 GuiObject (TextButton/TextLabel)
+-- Chạm vào tâm của 1 GuiObject
 local function tapGuiObject(obj)
     if not obj then return end
     local pos = obj.AbsolutePosition
     local size = obj.AbsoluteSize
     local cx = pos.X + size.X / 2
     local cy = pos.Y + size.Y / 2
-    touchTap(cx, cy)
+    tapScreen(cx, cy)
 end
 
 -- ========================================================
@@ -125,40 +133,79 @@ local function scanTimer()
 end
 
 -- ========================================================
--- 🔎 QUÉT CÁC NÚT PHÍM HIỂN THỊ TRÊN MÀN HÌNH
+-- 🔎 QUÉT CHUỖI PHÍM MỤC TIÊU (THANH TRÊN CÙNG)
 -- ========================================================
--- Trả về danh sách các object nút phím đang hiện trên màn hình
--- Đã sắp xếp theo thứ tự từ trái -> phải, trên -> dưới
--- (ưu tiên thanh chuỗi phím cần bấm ở trên cùng)
-local function scanButtonsOnScreen()
-    local validButtons = {}
+-- Thanh trên cùng có nền trắng/xám, chữ đen, nằm ở y < 250
+-- Trả về danh sách ký tự theo đúng thứ tự trái -> phải
+local function scanTargetSequence()
+    local found = {}
 
-    -- Danh sách chữ cái có thể là phím
-    local validLetters = {}
-    for c in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):gmatch(".") do
-        validLetters[c] = true
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
+                local text = obj.Text
+                if text and #text == 1 and text:match("%a") then
+                    local ap = obj.AbsolutePosition
+                    local as = obj.AbsoluteSize
+                    -- Thanh trên cùng nằm ngang hàng, y < 250
+                    if ap.Y < 250 and as.X >= 15 and as.X <= 100 and as.Y >= 15 and as.Y <= 100 then
+                        table.insert(found, {
+                            text = text:upper(),
+                            x = ap.X,
+                            y = ap.Y,
+                            obj = obj,
+                        })
+                    end
+                end
+            end
+        end
     end
+
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+
+    -- Sắp xếp trái -> phải (thanh trên cùng 1 hàng ngang)
+    table.sort(found, function(a, b)
+        if math.abs(a.y - b.y) < 20 then
+            return a.x < b.x
+        end
+        return a.y < b.y
+    end)
+
+    local seq = {}
+    for _, item in ipairs(found) do
+        table.insert(seq, item.text)
+    end
+    return seq
+end
+
+-- ========================================================
+-- 🔎 QUÉT BÀN PHÍM ẢO (CÁC NÚT BẤM ĐƯỢC BÊN DƯỚI)
+-- ========================================================
+-- Trả về bảng map: ["Q"] = {obj, x, y, w, h}
+-- Bàn phím tím nằm dưới y > 280
+local function scanKeyboard()
+    local map = {}
 
     local function scan(parent)
         if not parent then return end
         for _, obj in ipairs(parent:GetDescendants()) do
             if (obj:IsA("TextButton") or obj:IsA("TextLabel")) and obj.Visible then
                 local text = obj.Text
-                if text and #text == 1 and validLetters[text:upper()] then
+                if text and #text == 1 and text:match("%a") then
                     local ap = obj.AbsolutePosition
                     local as = obj.AbsoluteSize
-                    -- Chỉ lấy các ô vuông vừa phải, không lấy label chữ nhỏ
-                    if as.X >= 20 and as.X <= 150 and as.Y >= 20 and as.Y <= 150 then
-                        -- Lọc vùng màn hình hợp lệ
-                        if ap.X >= 0 and ap.Y >= 0 and ap.X < 1000 and ap.Y < 700 then
-                            table.insert(validButtons, {
+                    -- Bàn phím dưới: y > 280, ô lớn hơn 40px
+                    if ap.Y > 280 and as.X >= 40 and as.X <= 200 and as.Y >= 40 and as.Y <= 200 then
+                        local key = text:upper()
+                        -- Nếu cùng 1 phím có nhiều nút (bàn phím QWERTY chỉ có 1)
+                        if not map[key] then
+                            map[key] = {
                                 obj = obj,
-                                text = text:upper(),
-                                x = ap.X,
-                                y = ap.Y,
-                                w = as.X,
-                                h = as.Y,
-                            })
+                                x = ap.X + as.X / 2,
+                                y = ap.Y + as.Y / 2,
+                            }
                         end
                     end
                 end
@@ -169,19 +216,11 @@ local function scanButtonsOnScreen()
     pcall(function() scan(PlayerGui) end)
     pcall(function() scan(CoreGui) end)
 
-    -- Sắp xếp theo Y (hàng) rồi X (cột) để đúng thứ tự trái -> phải
-    table.sort(validButtons, function(a, b)
-        if math.abs(a.y - b.y) < 25 then
-            return a.x < b.x
-        end
-        return a.y < b.y
-    end)
-
-    return validButtons
+    return map
 end
 
 -- ========================================================
--- 🔎 QUÉT "SAI CHÌA KHÓA" -> TÌM NÚT HỦY/BACKSPACE ĐỂ CHẠM
+-- 🔎 QUÉT "SAI" & NÚT HỦY
 -- ========================================================
 local function scanWrongKey()
     local wrong = false
@@ -190,7 +229,8 @@ local function scanWrongKey()
         for _, obj in ipairs(parent:GetDescendants()) do
             if obj:IsA("TextLabel") and obj.Visible then
                 local t = obj.Text
-                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace") or t:find("HOÀN TÁC")) then
+                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")
+                        or t:find("hoàn tác") or t:find("HOÀN TÁC")) then
                     wrong = true
                     return
                 end
@@ -202,7 +242,6 @@ local function scanWrongKey()
     return wrong
 end
 
--- Tìm nút "Hủy" / "Backspace" trên màn hình để chạm
 local function findBackspaceButton()
     local result = nil
     local function scan(parent)
@@ -210,7 +249,7 @@ local function findBackspaceButton()
         for _, obj in ipairs(parent:GetDescendants()) do
             if (obj:IsA("TextButton") or obj:IsA("TextLabel")) and obj.Visible then
                 local t = obj.Text
-                if t and (t:find("Hủy") or t:find("HỦY") or t:find("Backspace") or t:find("⌫")) then
+                if t and (t == "Hủy" or t == "HỦY" or t:find("Backspace") or t == "⌫") then
                     result = obj
                     return
                 end
@@ -223,44 +262,47 @@ local function findBackspaceButton()
 end
 
 -- ========================================================
--- 🚀 AUTO SOLVE (TOUCH TAP)
+-- 🚀 AUTO SOLVE (TOUCH ON REAL BUTTONS)
 -- ========================================================
-local function doSolve(buttons)
+local function doSolve(sequence, keyboard)
     if State.Solving then return end
     State.Solving = true
 
-    local n = #buttons
+    local n = #sequence
     local total = math.clamp(State.TotalTime, State.MinTime, State.MaxTime)
     local delay = total / n
 
-    log(string.format("▶️ Chạm %d nút trong %ds (%.3fs/nút)", n, total, delay))
-    UpdateStatus(string.format("▶️ Đang giải (%d nút)", n))
+    log(string.format("▶️ Chạm %d phím trong %ds (%.3fs/phím)", n, total, delay))
+    UpdateStatus(string.format("▶️ Đang giải (%d phím)", n))
 
-    for i, btn in ipairs(buttons) do
+    for i, key in ipairs(sequence) do
         if not State.Enabled then break end
 
-        -- Chạm trực tiếp vào nút trên màn hình
-        tapGuiObject(btn.obj)
+        local btn = keyboard[key]
+        if btn then
+            tapScreen(btn.x, btn.y)
+            UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, key))
+        else
+            UpdateStatus(string.format("⚠️ Không tìm thấy nút %s", key))
+        end
 
-        UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, btn.text))
         task.wait(delay)
     end
 
     State.Solving = false
     State.LastSolveAt = tick()
-    State.LastMoves = ""
     log("✅ Hoàn tất ván!")
 end
 
 local function autoLoop()
     while true do
         if State.Enabled then
-            -- 1. Phát hiện SAI -> chạm nút Hủy/Backspace
+            -- 1. Phát hiện SAI -> chạm nút Hủy
             if not State.Solving and scanWrongKey() then
                 local bs = findBackspaceButton()
                 if bs then
                     tapGuiObject(bs)
-                    UpdateStatus("⚠️ Phát hiện SAI -> chạm Hủy")
+                    UpdateStatus("⚠️ SAI -> chạm Hủy/Backspace")
                 end
                 task.wait(0.6)
             end
@@ -275,18 +317,20 @@ local function autoLoop()
                 UpdateStatus("🔍 Đang tìm đồng hồ...")
             end
 
-            -- 3. Đồng hồ về 0 -> quét các nút phím & giải
+            -- 3. Đồng hồ về 0 -> lấy chuỗi phím & giải
             if timer and timer <= 0.15 and not State.Solving and not State.Running then
-                -- Đợi 1 chút cho các nút phím xuất hiện trên màn hình
-                task.wait(0.1)
+                task.wait(0.15) -- đợi UI hiện chuỗi phím mới
 
-                local buttons = scanButtonsOnScreen()
-                local movesStr = ""
-                for _, b in ipairs(buttons) do movesStr = movesStr .. b.text end
+                local sequence = scanTargetSequence()
+                local keyboard = scanKeyboard()
 
-                if #buttons > 0 and (movesStr ~= State.LastMoves or (tick() - State.LastSolveAt) > 3) then
+                local seqStr = table.concat(sequence, "")
+                UpdateStatus(string.format("🔎 %d phím: %s", #sequence, seqStr))
+
+                if #sequence > 0 and (seqStr ~= State.LastSequence or (tick() - State.LastSolveAt) > 3) then
+                    State.LastSequence = seqStr
                     State.Running = true
-                    doSolve(buttons)
+                    doSolve(sequence, keyboard)
                     State.Running = false
                 end
             end
@@ -299,7 +343,7 @@ local function autoLoop()
 end
 
 -- ========================================================
--- 🎨 UI: NGHU HUB - RUBIK (Redz style)
+-- 🎨 UI: NGHU HUB - RUBIK
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -334,7 +378,7 @@ OpenStroke.Transparency = 0.2
 
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 320)
+Menu.Size = UDim2.new(0, 280, 0, 360)
 Menu.Position = UDim2.new(0, 16, 0, 220)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -427,7 +471,7 @@ SliderKnob.Parent = SliderBg
 Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1, 0)
 
 local Status = Instance.new("TextLabel")
-Status.Size = UDim2.new(1, -24, 0, 36)
+Status.Size = UDim2.new(1, -24, 0, 40)
 Status.Position = UDim2.new(0, 12, 0, 150)
 Status.BackgroundTransparency = 1
 Status.Text = "💤 Auto đang TẮT"
@@ -442,12 +486,23 @@ function UpdateStatus(txt)
     if Status then Status.Text = txt end
 end
 
--- Nút Test chạm (để kiểm tra touch hoạt động)
+local TestBtn = Instance.new("TextButton")
+TestBtn.Size = UDim2.new(1, -24, 0, 34)
+TestBtn.Position = UDim2.new(0, 12, 0, 195)
+TestBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
+TestBtn.Text = "🧪 Test quét chuỗi + bàn phím"
+TestBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+TestBtn.TextSize = 12
+TestBtn.Font = Enum.Font.GothamMedium
+TestBtn.AutoButtonColor = false
+TestBtn.Parent = Menu
+Instance.new("UICorner", TestBtn).CornerRadius = UDim.new(0, 8)
+
 local TestTapBtn = Instance.new("TextButton")
 TestTapBtn.Size = UDim2.new(1, -24, 0, 34)
-TestTapBtn.Position = UDim2.new(0, 12, 0, 195)
-TestTapBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
-TestTapBtn.Text = "🧪 Test quét nút trên màn hình"
+TestTapBtn.Position = UDim2.new(0, 12, 0, 235)
+TestTapBtn.BackgroundColor3 = Color3.fromRGB(70, 180, 120)
+TestTapBtn.Text = "👆 Test chạm nút Q đầu tiên"
 TestTapBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 TestTapBtn.TextSize = 12
 TestTapBtn.Font = Enum.Font.GothamMedium
@@ -456,10 +511,10 @@ TestTapBtn.Parent = Menu
 Instance.new("UICorner", TestTapBtn).CornerRadius = UDim.new(0, 8)
 
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 60)
-Hint.Position = UDim2.new(0, 12, 0, 238)
+Hint.Size = UDim2.new(1, -24, 0, 70)
+Hint.Position = UDim2.new(0, 12, 0, 278)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Bật AUTO 1 lần. Script tự quét đồng hồ,\nđồng hồ về 0 -> tự chạm nút phím trên màn hình.\nHoạt động cả PvP."
+Hint.Text = "💡 Bật AUTO 1 lần. Đồng hồ về 0 -> tự quét\nchuỗi phím & chạm nút trên màn hình.\nKhông dùng phím PC -> giữ nút Mobile."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -612,16 +667,29 @@ AutoToggle.MouseButton1Click:Connect(function()
     end
 end)
 
+TestBtn.MouseButton1Click:Connect(function()
+    local sequence = scanTargetSequence()
+    local keyboard = scanKeyboard()
+
+    local seqStr = table.concat(sequence, " ")
+    local kbKeys = {}
+    for k, _ in pairs(keyboard) do table.insert(kbKeys, k) end
+    table.sort(kbKeys)
+    local kbStr = table.concat(kbKeys, " ")
+
+    UpdateStatus(string.format("🔎 Chuỗi (%d): %s | Bàn phím (%d): %s",
+        #sequence, seqStr, #kbKeys, kbStr))
+    log("Chuỗi: " .. seqStr .. " | Bàn phím: " .. kbStr)
+end)
+
 TestTapBtn.MouseButton1Click:Connect(function()
-    local buttons = scanButtonsOnScreen()
-    if #buttons > 0 then
-        local txt = ""
-        for _, b in ipairs(buttons) do
-            txt = txt .. b.text .. " "
-        end
-        UpdateStatus("🔎 Tìm thấy " .. #buttons .. " nút: " .. txt)
+    local keyboard = scanKeyboard()
+    local btn = keyboard["Q"]
+    if btn then
+        tapScreen(btn.x, btn.y)
+        UpdateStatus(string.format("👆 Đã chạm Q tại (%.0f, %.0f)", btn.x, btn.y))
     else
-        UpdateStatus("⚠️ Không quét được nút nào trên màn hình!")
+        UpdateStatus("⚠️ Không tìm thấy nút Q!")
     end
 end)
 
@@ -630,4 +698,4 @@ end)
 -- ========================================================
 task.spawn(autoLoop)
 
-log("✅ NGPHU HUB - Rubik v4 (Touch) đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v5 (Touch chuẩn) đã load! Bấm 🔥 để mở menu.")
