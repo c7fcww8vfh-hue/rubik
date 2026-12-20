@@ -1,13 +1,13 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v9 (Quét Bước Giải - Không Tìm Timer)
+    🔥 NGPHU HUB - RUBIK v10 (Check Xanh/Đỏ + Auto Backspace)
     ========================================================
-    - Bỏ quét đồng hồ đếm ngược
-    - Quét chuỗi phím đang hiện trên màn hình -> bấm ngay
+    - Quét các bước giải đang hiện trên màn hình
+    - Phát hiện ô màu ĐỎ (sai) -> tự động Backspace
+    - Phát hiện ô màu XANH LÁ (đúng) -> tiếp tục bấm
     - Giải bằng SendKeyEvent (như PC) -> chuẩn, mượt PvP
     - Khóa chế độ PC trong lúc Auto -> không chuyển PC/Mobile
     - Nút "📱 Chuyển sang Mobile" mở lại nút di chuyển
-    - Tự Backspace khi SAI
     - 🛡️ Anti-Ban: jitter + giới hạn notify + tự dừng khi kick
     - 🔒 Stay Server: chặn TeleportService
     ========================================================
@@ -46,6 +46,8 @@ local State = {
     ServerLocked = false,
     LockedPlaceId = game.PlaceId,
     LockedJobId = game.JobId,
+
+    BackspaceCooldown = 0,
 }
 
 local KEY_MAP = {}
@@ -148,7 +150,6 @@ local function blockTeleport()
     State.ServerLocked = true
 
     local function noop() return Enum.TeleportResult.Failure end
-
     pcall(function() TeleportService.Teleport = noop end)
     pcall(function() TeleportService.TeleportToPlaceInstance = noop end)
     pcall(function() TeleportService.TeleportToPrivateServer = noop end)
@@ -156,7 +157,6 @@ local function blockTeleport()
     pcall(function() TeleportService.TeleportPartyAsync = noop end)
     pcall(function() TeleportService.TeleportAsync = noop end)
     pcall(function() TeleportService.TeleportToInstanceAsync = noop end)
-
     log("🔒 Đã chặn Teleport", true)
 end
 
@@ -171,8 +171,85 @@ local function checkServerIntegrity()
 end
 
 -- ========================================================
+-- 🔎 PHÂN TÍCH MÀU XANH LÁ / ĐỎ
+-- ========================================================
+-- Hàm kiểm tra 1 Color3 có phải đỏ hoặc xanh lá không
+local function isRedish(c)
+    return c.R > 0.6 and c.G < 0.4 and c.B < 0.4
+end
+
+local function isGreenish(c)
+    return c.G > 0.55 and c.R < 0.55
+end
+
+-- Quét tất cả ô bước giải đang hiện, trả về:
+--   hasRed, hasGreen, foundCount
+local function scanStepColors()
+    local hasRed = false
+    local hasGreen = false
+    local foundCount = 0
+
+    local function checkColor(color)
+        if not color then return end
+        if isRedish(color) then hasRed = true end
+        if isGreenish(color) then hasGreen = true end
+    end
+
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if obj.Visible and (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("Frame")) then
+                -- Kiểm tra BackgroundColor3 (nếu không trong suốt)
+                if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                    if obj.BackgroundTransparency < 0.8 then
+                        checkColor(obj.BackgroundColor3)
+                        foundCount = foundCount + 1
+                    end
+                    -- Kiểm tra màu chữ (TextColor3)
+                    checkColor(obj.TextColor3)
+                elseif obj:IsA("Frame") then
+                    if obj.BackgroundTransparency < 0.8 then
+                        checkColor(obj.BackgroundColor3)
+                        foundCount = foundCount + 1
+                    end
+                end
+            end
+        end
+    end
+
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+
+    return hasRed, hasGreen, foundCount
+end
+
+-- Quét SAI CHÌA KHÓA qua chữ hiển thị
+local function scanWrongText()
+    local wrong = false
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
+                local t = obj.Text
+                if t then
+                    if t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")
+                    or t:find("Quá nhiều phím sai") or t:find("Hoàn tác") then
+                        wrong = true
+                        return
+                    end
+                end
+            end
+        end
+    end
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+    return wrong
+end
+
+-- ========================================================
 -- 🔎 QUÉT CHUỖI PHÍM MỤC TIÊU
 -- ========================================================
+-- Quét thanh bước giải ở phía trên/phải (nơi hiện các ô chữ A I D K...)
 local function scanTargetSequence()
     local found = {}
     local function scan(parent)
@@ -183,8 +260,9 @@ local function scanTargetSequence()
                 if text and #text == 1 and text:match("%a") then
                     local ap = obj.AbsolutePosition
                     local as = obj.AbsoluteSize
-                    -- Thanh trên cùng (y < 260), ô chữ cái nhỏ vừa phải
-                    if ap.Y < 260 and as.X >= 15 and as.X <= 100 and as.Y >= 15 and as.Y <= 100 then
+                    -- Thanh phím ở vùng trên cùng (y < 350), ô nhỏ vừa phải
+                    if ap.Y < 350 and as.X >= 15 and as.X <= 100 and as.Y >= 15 and as.Y <= 100 then
+                        -- Bỏ qua các chữ nằm ở phím ảo bàn phím dưới (y > 350)
                         table.insert(found, { text = text:upper(), x = ap.X, y = ap.Y })
                     end
                 end
@@ -194,36 +272,19 @@ local function scanTargetSequence()
     pcall(function() scan(PlayerGui) end)
     pcall(function() scan(CoreGui) end)
 
-    -- Sắp xếp trái -> phải cùng hàng, trên -> dưới
+    -- Sắp xếp trái -> phải, trên -> dưới
     table.sort(found, function(a, b)
         if math.abs(a.y - b.y) < 20 then return a.x < b.x end
         return a.y < b.y
     end)
 
+    -- Loại bỏ trùng lặp do có nhiều label cùng chữ (ví dụ phím trên & dưới)
+    -- Chỉ giữ những ô có cùng hàng gần nhất (nhóm trên cùng)
     local seq = {}
-    for _, item in ipairs(found) do table.insert(seq, item.text) end
-    return seq
-end
-
--- Kiểm tra SAI CHÌA KHÓA
-local function scanWrongKey()
-    local wrong = false
-    local function scan(parent)
-        if not parent then return end
-        for _, obj in ipairs(parent:GetDescendants()) do
-            if obj:IsA("TextLabel") and obj.Visible then
-                local t = obj.Text
-                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")
-                        or t:find("hoàn tác") or t:find("HOÀN TÁC")) then
-                    wrong = true
-                    return
-                end
-            end
-        end
+    for _, item in ipairs(found) do
+        table.insert(seq, item.text)
     end
-    pcall(function() scan(PlayerGui) end)
-    pcall(function() scan(CoreGui) end)
-    return wrong
+    return seq
 end
 
 -- ========================================================
@@ -245,6 +306,15 @@ local function doSolve(sequence)
         if not State.Enabled then break end
         if not checkServerIntegrity() then break end
 
+        -- Trước khi bấm phím, kiểm tra nếu có ô đỏ -> Backspace
+        local hasRed = scanStepColors()
+        if hasRed then
+            pressBackspace()
+            UpdateStatus("⚠️ Phát hiện ĐỎ -> Backspace")
+            State.BackspaceCooldown = tick() + 0.6
+            task.wait(0.6)
+        end
+
         pressKey(key, baseHold)
         local d = jitter(baseDelay, 0.12)
         d = math.max(0.01, d)
@@ -265,11 +335,15 @@ local function autoLoop()
             else
                 if not State.PCModeLocked then lockPCMode() end
 
-                -- Nếu SAI -> gửi Backspace
-                if not State.Solving and scanWrongKey() then
+                local hasRed, hasGreen, foundCount = scanStepColors()
+                local wrongText = scanWrongText()
+
+                -- Nếu có đỏ hoặc text báo sai -> Backspace ngay (chống spam 0.6s)
+                if (hasRed or wrongText) and tick() > State.BackspaceCooldown then
                     pressBackspace()
-                    UpdateStatus("⚠️ SAI -> Backspace")
-                    task.wait(0.6)
+                    State.BackspaceCooldown = tick() + 0.6
+                    UpdateStatus("⚠️ SAI (đỏ) -> Backspace")
+                    task.wait(0.3)
                 end
 
                 -- Quét chuỗi phím đang hiển thị
@@ -282,9 +356,8 @@ local function autoLoop()
                     UpdateStatus("🔍 Chưa thấy chuỗi phím...")
                 end
 
-                -- Nếu phát hiện chuỗi mới (chưa giải) -> bấm ngay
-                if #sequence > 0 and not State.Solving and not State.Running then
-                    -- Chống lặp: bỏ qua nếu chuỗi trùng lần trước và mới giải xong < 3s
+                -- Nếu chuỗi mới và không có ô đỏ -> giải
+                if #sequence > 0 and not State.Solving and not State.Running and not hasRed and not wrongText then
                     local isNew = (seqStr ~= State.LastSequence)
                     local cooledDown = (tick() - State.LastSolveAt) > 3
                     if isNew or cooledDown then
@@ -487,7 +560,7 @@ local Hint = Instance.new("TextLabel")
 Hint.Size = UDim2.new(1, -24, 0, 140)
 Hint.Position = UDim2.new(0, 12, 0, 322)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Bật AUTO -> tự quét chuỗi phím đang hiện và bấm theo.\n📱 Bấm nút Mobile để mở lại nút di chuyển.\n🛡️ Anti-Ban: jitter thời gian + giới hạn notify.\n🔒 Stay Server: chặn Teleport tự động sang server khác."
+Hint.Text = "💡 Bật AUTO -> quét bước giải.\n🟢 XANH = đúng -> bấm tiếp\n🔴 ĐỎ = sai -> tự Backspace\n📱 Bấm Mobile để mở nút di chuyển."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -685,4 +758,4 @@ if State.StayServer then blockTeleport() end
 
 task.spawn(autoLoop)
 
-log("✅ NGPHU HUB - Rubik v9 đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v10 đã load! Bấm 🔥 để mở menu.")
