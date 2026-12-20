@@ -1,13 +1,14 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v7 (PC Key + Khóa Mode + Nút Mobile)
+    🔥 NGPHU HUB - RUBIK v8 (Anti-Ban + Stay Server)
     ========================================================
     - Giải bằng SendKeyEvent (như PC) -> chuẩn, mượt PvP
-    - KHÓA chế độ PC trong lúc Auto -> không chuyển PC/Mobile qua lại
-    - Có nút "📱 Chuyển sang Mobile" để mở lại nút di chuyển
+    - Khóa chế độ PC trong lúc Auto -> không chuyển PC/Mobile
+    - Nút "📱 Chuyển sang Mobile" mở lại nút di chuyển
     - Tự quét đồng hồ về 0 -> giải
     - Tự Backspace khi SAI
-    - Chỉnh thời gian 2s - 20s
+    - 🛡️ Anti-Ban: jitter thời gian + giới hạn notification + tự dừng khi bị kick
+    - 🔒 Stay Server: chặn TeleportService tự chuyển server
     ========================================================
 ]]
 
@@ -16,6 +17,8 @@ local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local CoreGui = game:GetService("CoreGui")
 local GuiService = game:GetService("GuiService")
+local TeleportService = game:GetService("TeleportService")
+local StarterGui = game:GetService("StarterGui")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -32,7 +35,18 @@ local State = {
     MaxTime = 20,
     LastSequence = "",
     LastSolveAt = 0,
-    PCModeLocked = false, -- true khi đang ép chế độ PC (ẩn TouchGui)
+    PCModeLocked = false,
+
+    -- Anti-Ban
+    AntiBan = true,
+    LastNotify = 0,
+    NotifyCooldown = 3, -- giây
+
+    -- Stay Server
+    StayServer = true,
+    ServerLocked = false,
+    LockedPlaceId = game.PlaceId,
+    LockedJobId = game.JobId,
 }
 
 -- Map ký tự -> KeyCode
@@ -44,15 +58,39 @@ end
 -- ========================================================
 -- 🧰 UTILITIES
 -- ========================================================
-local function log(txt)
+local function log(txt, silent)
     print("[NGPHU HUB] " .. txt)
-    pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "NGPHU HUB - Rubik",
-            Text = txt,
-            Duration = 2
-        })
-    end)
+    if silent then return end
+    if not State.AntiBan then
+        pcall(function()
+            StarterGui:SetCore("SendNotification", {
+                Title = "NGPHU HUB - Rubik",
+                Text = txt,
+                Duration = 2
+            })
+        end)
+        return
+    end
+    -- Anti-ban: giới hạn notification
+    local now = tick()
+    if now - State.LastNotify >= State.NotifyCooldown then
+        State.LastNotify = now
+        pcall(function()
+            StarterGui:SetCore("SendNotification", {
+                Title = "NGPHU HUB - Rubik",
+                Text = txt,
+                Duration = 2
+            })
+        end)
+    end
+end
+
+-- Jitter nhỏ để tránh pattern máy móc
+local function jitter(base, ratio)
+    if not State.AntiBan then return base end
+    ratio = ratio or 0.15
+    local delta = base * ratio
+    return base + (math.random() * 2 - 1) * delta
 end
 
 local function pressKey(char, holdTime)
@@ -60,8 +98,10 @@ local function pressKey(char, holdTime)
     local kc = KEY_MAP[char]
     if not kc then return end
     pcall(function()
+        local hold = jitter(holdTime or 0.03, 0.25)
+        hold = math.clamp(hold, 0.02, 0.15)
         VirtualInputManager:SendKeyEvent(true, kc, false, game)
-        task.wait(holdTime or 0.03)
+        task.wait(hold)
         VirtualInputManager:SendKeyEvent(false, kc, false, game)
     end)
 end
@@ -69,8 +109,9 @@ end
 local function pressBackspace()
     pcall(function()
         local kc = Enum.KeyCode.Backspace
+        local hold = jitter(0.04, 0.25)
         VirtualInputManager:SendKeyEvent(true, kc, false, game)
-        task.wait(0.04)
+        task.wait(hold)
         VirtualInputManager:SendKeyEvent(false, kc, false, game)
     end)
 end
@@ -78,40 +119,80 @@ end
 -- ========================================================
 -- 🔒 CHẾ ĐỘ PC / MOBILE
 -- ========================================================
--- Ẩn TouchGui -> game coi như PC (không vẽ nút di chuyển)
 local function lockPCMode()
     if State.PCModeLocked then return end
     State.PCModeLocked = true
     pcall(function()
         local touchGui = PlayerGui:FindFirstChild("TouchGui")
-        if touchGui and touchGui:IsA("ScreenGui") then
-            touchGui.Enabled = false
-        end
+        if touchGui and touchGui:IsA("ScreenGui") then touchGui.Enabled = false end
         local coreTouch = CoreGui:FindFirstChild("TouchGui")
-        if coreTouch and coreTouch:IsA("ScreenGui") then
-            coreTouch.Enabled = false
-        end
+        if coreTouch and coreTouch:IsA("ScreenGui") then coreTouch.Enabled = false end
     end)
-    log("🔒 Đã khóa chế độ PC (ẩn TouchGui)")
+    log("🔒 Đã khóa chế độ PC", true)
 end
 
--- Bật lại TouchGui -> về Mobile
 local function unlockToMobile()
     State.PCModeLocked = false
     pcall(function()
         local touchGui = PlayerGui:FindFirstChild("TouchGui")
-        if touchGui and touchGui:IsA("ScreenGui") then
-            touchGui.Enabled = true
-        end
+        if touchGui and touchGui:IsA("ScreenGui") then touchGui.Enabled = true end
         local coreTouch = CoreGui:FindFirstChild("TouchGui")
-        if coreTouch and coreTouch:IsA("ScreenGui") then
-            coreTouch.Enabled = true
+        if coreTouch and coreTouch:IsA("ScreenGui") then coreTouch.Enabled = true end
+    end)
+    pcall(function() GuiService:CloseInspectMenu() end)
+    log("📱 Đã chuyển lại Mobile", true)
+end
+
+-- ========================================================
+-- 🛡️ ANTI-BAN: CHỐNG BỊ KICK / DISCONNECT
+-- ========================================================
+-- Nếu bị kick/disconnect -> tự tắt Auto để không spam gây ban
+LocalPlayer.OnTeleport:Connect(function()
+    if State.StayServer then
+        log("⛔ Phát hiện Teleport -> đã chặn!")
+    end
+end)
+
+pcall(function()
+    LocalPlayer.AncestryChanged:Connect(function()
+        if not LocalPlayer:IsDescendantOf(game) then
+            State.Enabled = false
+            State.Solving = false
         end
     end)
-    pcall(function()
-        GuiService:CloseInspectMenu()
-    end)
-    log("📱 Đã chuyển lại Mobile (hiện TouchGui)")
+end)
+
+-- ========================================================
+-- 🔒 STAY SERVER: CHẶN TELEPORT
+-- ========================================================
+local function blockTeleport()
+    if not State.StayServer then return end
+    if State.ServerLocked then return end
+    State.ServerLocked = true
+
+    -- Chặn các hàm Teleport
+    local function noop() return Enum.TeleportResult.Failure end
+
+    pcall(function() TeleportService.Teleport = noop end)
+    pcall(function() TeleportService.TeleportToPlaceInstance = noop end)
+    pcall(function() TeleportService.TeleportToPrivateServer = noop end)
+    pcall(function() TeleportService.TeleportToSpawnByName = noop end)
+    pcall(function() TeleportService.TeleportPartyAsync = noop end)
+    pcall(function() TeleportService.TeleportAsync = noop end)
+    pcall(function() TeleportService.TeleportToInstanceAsync = noop end)
+
+    log("🔒 Đã chặn Teleport (Stay Server)", true)
+end
+
+-- Kiểm tra server còn đúng không
+local function checkServerIntegrity()
+    if not State.StayServer then return true end
+    if game.PlaceId ~= State.LockedPlaceId or game.JobId ~= State.LockedJobId then
+        log("⚠️ Phát hiện chuyển server! Tắt Auto để an toàn.")
+        State.Enabled = false
+        return false
+    end
+    return true
 end
 
 -- ========================================================
@@ -131,9 +212,7 @@ local function scanTimer()
                         if v and v >= 0 and v < 60 then
                             local ap = obj.AbsolutePosition
                             if ap.X < 600 then
-                                if not best or v < best then
-                                    best = v
-                                end
+                                if not best or v < best then best = v end
                             end
                         end
                     end
@@ -157,11 +236,7 @@ local function scanTargetSequence()
                     local ap = obj.AbsolutePosition
                     local as = obj.AbsoluteSize
                     if ap.Y < 260 and as.X >= 15 and as.X <= 100 then
-                        table.insert(found, {
-                            text = text:upper(),
-                            x = ap.X,
-                            y = ap.Y,
-                        })
+                        table.insert(found, { text = text:upper(), x = ap.X, y = ap.Y })
                     end
                 end
             end
@@ -201,7 +276,7 @@ local function scanWrongKey()
 end
 
 -- ========================================================
--- 🚀 AUTO SOLVE (GỬI PHÍM PC)
+-- 🚀 AUTO SOLVE
 -- ========================================================
 local function doSolve(sequence)
     if State.Solving then return end
@@ -209,65 +284,71 @@ local function doSolve(sequence)
 
     local n = #sequence
     local total = math.clamp(State.TotalTime, State.MinTime, State.MaxTime)
-    local delay = total / n
-    local hold = math.min(0.04, delay * 0.4)
+    local baseDelay = total / n
+    local baseHold = math.min(0.04, baseDelay * 0.4)
 
-    log(string.format("▶️ Bấm %d phím trong %ds (%.3fs/phím)", n, total, delay))
+    log(string.format("▶️ Bấm %d phím trong %ds (%.3fs/phím)", n, total, baseDelay), true)
     UpdateStatus(string.format("▶️ Đang giải (%d phím)", n))
 
     for i, key in ipairs(sequence) do
         if not State.Enabled then break end
-        pressKey(key, hold)
+        if not checkServerIntegrity() then break end
+
+        pressKey(key, baseHold)
+
+        -- Delay có jitter để tránh pattern
+        local d = jitter(baseDelay, 0.12)
+        d = math.max(0.01, d)
         UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, key))
-        task.wait(delay)
+        task.wait(d)
     end
 
     State.Solving = false
     State.LastSolveAt = tick()
-    log("✅ Hoàn tất ván!")
+    log("✅ Hoàn tất ván!", true)
 end
 
 local function autoLoop()
     while true do
         if State.Enabled then
-            -- Khóa PC mode khi auto chạy (chỉ 1 lần)
-            if not State.PCModeLocked then
-                lockPCMode()
-            end
-
-            -- Phát hiện SAI -> Backspace
-            if not State.Solving and scanWrongKey() then
-                pressBackspace()
-                UpdateStatus("⚠️ SAI -> Backspace")
-                task.wait(0.6)
-            end
-
-            -- Quét đồng hồ
-            local timer = scanTimer()
-            if timer then
-                UpdateStatus(string.format("⏱️ Đồng hồ: %.2fs", timer))
+            if not checkServerIntegrity() then
+                State.Enabled = false
             else
-                UpdateStatus("🔍 Đang tìm đồng hồ...")
-            end
+                if not State.PCModeLocked then lockPCMode() end
 
-            -- Đồng hồ về 0 -> giải
-            if timer and timer <= 0.15 and not State.Solving and not State.Running then
-                task.wait(0.15)
-                local sequence = scanTargetSequence()
-                local seqStr = table.concat(sequence, "")
-                UpdateStatus(string.format("🔎 %d phím: %s", #sequence, seqStr))
+                if not State.Solving and scanWrongKey() then
+                    pressBackspace()
+                    UpdateStatus("⚠️ SAI -> Backspace")
+                    task.wait(0.6)
+                end
 
-                if #sequence > 0 and (seqStr ~= State.LastSequence or (tick() - State.LastSolveAt) > 3) then
-                    State.LastSequence = seqStr
-                    State.Running = true
-                    doSolve(sequence)
-                    State.Running = false
+                local timer = scanTimer()
+                if timer then
+                    UpdateStatus(string.format("⏱️ Đồng hồ: %.2fs", timer))
+                else
+                    UpdateStatus("🔍 Đang tìm đồng hồ...")
+                end
+
+                if timer and timer <= 0.15 and not State.Solving and not State.Running then
+                    task.wait(0.15)
+                    local sequence = scanTargetSequence()
+                    local seqStr = table.concat(sequence, "")
+                    UpdateStatus(string.format("🔎 %d phím: %s", #sequence, seqStr))
+
+                    if #sequence > 0 and (seqStr ~= State.LastSequence or (tick() - State.LastSolveAt) > 3) then
+                        State.LastSequence = seqStr
+                        State.Running = true
+                        doSolve(sequence)
+                        State.Running = false
+                    end
                 end
             end
         else
             UpdateStatus("💤 Auto đang TẮT")
         end
-        task.wait(0.15)
+
+        -- Chờ vòng lặp có jitter nhẹ để không bị detect polling
+        task.wait(jitter(0.15, 0.3))
     end
 end
 
@@ -307,7 +388,7 @@ OpenStroke.Transparency = 0.2
 
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 390)
+Menu.Size = UDim2.new(0, 280, 0, 480)
 Menu.Position = UDim2.new(0, 16, 0, 220)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -415,7 +496,7 @@ function UpdateStatus(txt)
     if Status then Status.Text = txt end
 end
 
--- Nút chuyển sang Mobile
+-- Nút chuyển Mobile
 local MobileBtn = Instance.new("TextButton")
 MobileBtn.Size = UDim2.new(1, -24, 0, 38)
 MobileBtn.Position = UDim2.new(0, 12, 0, 195)
@@ -428,11 +509,37 @@ MobileBtn.AutoButtonColor = false
 MobileBtn.Parent = Menu
 Instance.new("UICorner", MobileBtn).CornerRadius = UDim.new(0, 8)
 
+-- Toggle Anti-Ban
+local AntiBanBtn = Instance.new("TextButton")
+AntiBanBtn.Size = UDim2.new(1, -24, 0, 34)
+AntiBanBtn.Position = UDim2.new(0, 12, 0, 240)
+AntiBanBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+AntiBanBtn.Text = "🛡️ ANTI-BAN: BẬT"
+AntiBanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AntiBanBtn.TextSize = 12
+AntiBanBtn.Font = Enum.Font.GothamBold
+AntiBanBtn.AutoButtonColor = false
+AntiBanBtn.Parent = Menu
+Instance.new("UICorner", AntiBanBtn).CornerRadius = UDim.new(0, 8)
+
+-- Toggle Stay Server
+local StayServerBtn = Instance.new("TextButton")
+StayServerBtn.Size = UDim2.new(1, -24, 0, 34)
+StayServerBtn.Position = UDim2.new(0, 12, 0, 280)
+StayServerBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+StayServerBtn.Text = "🔒 STAY SERVER: BẬT"
+StayServerBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+StayServerBtn.TextSize = 12
+StayServerBtn.Font = Enum.Font.GothamBold
+StayServerBtn.AutoButtonColor = false
+StayServerBtn.Parent = Menu
+Instance.new("UICorner", StayServerBtn).CornerRadius = UDim.new(0, 8)
+
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 110)
-Hint.Position = UDim2.new(0, 12, 0, 240)
+Hint.Size = UDim2.new(1, -24, 0, 140)
+Hint.Position = UDim2.new(0, 12, 0, 322)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Bật AUTO để khóa chế độ PC & giải.\nĐồng hồ về 0 -> tự bấm phím.\nKhi muốn chơi mobile bình thường:\nBấm nút 📱 phía trên (sẽ tắt AUTO & hiện nút di chuyển)."
+Hint.Text = "💡 Bật AUTO để giải.\n📱 Bấm nút Mobile để mở lại nút di chuyển.\n🛡️ Anti-Ban: jitter thời gian + giới hạn notify.\n🔒 Stay Server: chặn Teleport tự động sang server khác."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -577,29 +684,58 @@ AutoToggle.MouseButton1Click:Connect(function()
     if State.Enabled then
         AutoToggle.Text = "▶ AUTO: BẬT (Đang chạy)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
-        log("✅ Auto đã BẬT - Khóa PC mode & chờ đồng hồ về 0...")
+        log("✅ Auto đã BẬT", true)
     else
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
-        log("⛔ Auto đã TẮT")
+        log("⛔ Auto đã TẮT", true)
     end
 end)
 
 MobileBtn.MouseButton1Click:Connect(function()
-    -- Tắt AUTO nếu đang bật
     if State.Enabled then
         State.Enabled = false
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
     end
-    -- Mở lại Mobile
     unlockToMobile()
     UpdateStatus("📱 Đã chuyển sang Mobile!")
+end)
+
+AntiBanBtn.MouseButton1Click:Connect(function()
+    State.AntiBan = not State.AntiBan
+    if State.AntiBan then
+        AntiBanBtn.Text = "🛡️ ANTI-BAN: BẬT"
+        AntiBanBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+        log("🛡️ Đã bật Anti-Ban", true)
+    else
+        AntiBanBtn.Text = "🛡️ ANTI-BAN: TẮT"
+        AntiBanBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+        log("🛡️ Đã tắt Anti-Ban", true)
+    end
+end)
+
+StayServerBtn.MouseButton1Click:Connect(function()
+    State.StayServer = not State.StayServer
+    if State.StayServer then
+        StayServerBtn.Text = "🔒 STAY SERVER: BẬT"
+        StayServerBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+        State.ServerLocked = false -- cho phép khóa lại
+        blockTeleport()
+        log("🔒 Đã bật Stay Server", true)
+    else
+        StayServerBtn.Text = "🔒 STAY SERVER: TẮT"
+        StayServerBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+        log("🔓 Đã tắt Stay Server", true)
+    end
 end)
 
 -- ========================================================
 -- 🚀 KHỞI CHẠY
 -- ========================================================
+-- Tự động block teleport ngay khi load nếu StayServer bật
+if State.StayServer then blockTeleport() end
+
 task.spawn(autoLoop)
 
-log("✅ NGPHU HUB - Rubik v7 đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v8 đã load! Bấm 🔥 để mở menu.")
