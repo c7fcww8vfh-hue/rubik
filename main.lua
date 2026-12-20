@@ -1,11 +1,11 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v15 (Fix Menu Not Showing)
+    🔥 NGPHU HUB - RUBIK v16 (Fix Script Not Starting)
     ========================================================
-    - Menu hiện chắc chắn (vẽ UI trước, gắn logic sau)
-    - Timer chỉ giải khi TĂNG từ 0 (đã sửa)
-    - Server Hop: khôi phục Teleport gốc trước khi hop
-    - Hotkey F9 / nút ON-OFF
+    - UI dựng trước, logic sau
+    - Không crash khi chưa có biến UI
+    - Timer chỉ giải khi TĂNG từ 0
+    - Server Hop khôi phục Teleport gốc
     ========================================================
 ]]
 
@@ -25,83 +25,43 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 -- ⚙️ STATE
 -- ========================================================
 local State = {
-    Enabled = false,
-    Running = false,
-    Solving = false,
-    TotalTime = 8,
-    MinTime = 2,
-    MaxTime = 20,
-    LastSequence = "",
-    LastSolveAt = 0,
-    PCModeLocked = false,
+    Enabled = false, Running = false, Solving = false,
+    TotalTime = 8, MinTime = 2, MaxTime = 20,
+    LastSequence = "", LastSolveAt = 0, PCModeLocked = false,
 
-    AntiBan = true,
-    LastNotify = 0,
-    NotifyCooldown = 3,
-
-    StayServer = true,
-    ServerLocked = false,
-    LockedPlaceId = game.PlaceId,
-    LockedJobId = game.JobId,
+    AntiBan = true, LastNotify = 0, NotifyCooldown = 3,
+    StayServer = true, ServerLocked = false,
+    LockedPlaceId = game.PlaceId, LockedJobId = game.JobId,
 
     BackspaceCooldown = 0,
 
-    LastTimerValue = nil,
-    TimerPhase = "unknown",
-    TimerStartedCountUp = false,
-    TimerZeroSeen = false,
-    LastTimerChangeAt = 0,
+    LastTimerValue = nil, TimerPhase = "unknown",
+    TimerStartedCountUp = false, TimerZeroSeen = false,
 
-    AutoJoinPopulated = false,
-    Joining = false,
-    LastJoinAttempt = 0,
-    JoinCooldown = 25,
+    AutoJoinPopulated = false, Joining = false,
+    LastJoinAttempt = 0, JoinCooldown = 25,
 }
 
--- Lưu hàm gốc TeleportService (bọc pcall an toàn)
-local OriginalTeleport = {}
-pcall(function()
-    OriginalTeleport.Teleport = TeleportService.Teleport
-    OriginalTeleport.TeleportToPlaceInstance = TeleportService.TeleportToPlaceInstance
-    OriginalTeleport.TeleportToPrivateServer = TeleportService.TeleportToPrivateServer
-    OriginalTeleport.TeleportToSpawnByName = TeleportService.TeleportToSpawnByName
-    OriginalTeleport.TeleportPartyAsync = TeleportService.TeleportPartyAsync
-    OriginalTeleport.TeleportAsync = TeleportService.TeleportAsync
-    OriginalTeleport.TeleportToInstanceAsync = TeleportService.TeleportToInstanceAsync
-end)
-
-local KEY_MAP = {}
-for _, kc in pairs(Enum.KeyCode:GetEnumItems()) do
-    if #kc.Name == 1 then KEY_MAP[kc.Name:upper()] = kc end
+local Status = nil
+local function UpdateStatus(txt)
+    if Status and Status.Parent then Status.Text = tostring(txt) end
 end
 
 -- ========================================================
 -- 🧰 UTILITIES
 -- ========================================================
 local function log(txt, silent)
-    print("[NGPHU HUB] " .. txt)
+    print("[NGPHU HUB] " .. tostring(txt))
     if silent then return end
-    if not State.AntiBan then
-        pcall(function()
-            StarterGui:SetCore("SendNotification", {
-                Title = "NGPHU HUB - Rubik",
-                Text = txt,
-                Duration = 2
-            })
-        end)
-        return
-    end
     local now = tick()
-    if now - State.LastNotify >= State.NotifyCooldown then
-        State.LastNotify = now
-        pcall(function()
-            StarterGui:SetCore("SendNotification", {
-                Title = "NGPHU HUB - Rubik",
-                Text = txt,
-                Duration = 2
-            })
-        end)
-    end
+    if now - State.LastNotify < State.NotifyCooldown then return end
+    State.LastNotify = now
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "NGPHU HUB - Rubik",
+            Text = tostring(txt), Duration = 2
+        })
+    end)
 end
 
 local function jitter(base, ratio)
@@ -111,451 +71,8 @@ local function jitter(base, ratio)
     return base + (math.random() * 2 - 1) * delta
 end
 
-local function pressKey(char, holdTime)
-    char = tostring(char):upper()
-    local kc = KEY_MAP[char]
-    if not kc then return end
-    pcall(function()
-        local hold = jitter(holdTime or 0.03, 0.25)
-        hold = math.clamp(hold, 0.02, 0.15)
-        VirtualInputManager:SendKeyEvent(true, kc, false, game)
-        task.wait(hold)
-        VirtualInputManager:SendKeyEvent(false, kc, false, game)
-    end)
-end
-
-local function pressBackspace()
-    pcall(function()
-        local kc = Enum.KeyCode.Backspace
-        local hold = jitter(0.04, 0.25)
-        VirtualInputManager:SendKeyEvent(true, kc, false, game)
-        task.wait(hold)
-        VirtualInputManager:SendKeyEvent(false, kc, false, game)
-    end)
-end
-
 -- ========================================================
--- 🔒 PC / MOBILE
--- ========================================================
-local function lockPCMode()
-    if State.PCModeLocked then return end
-    State.PCModeLocked = true
-    pcall(function()
-        local touchGui = PlayerGui:FindFirstChild("TouchGui")
-        if touchGui and touchGui:IsA("ScreenGui") then touchGui.Enabled = false end
-        local coreTouch = CoreGui:FindFirstChild("TouchGui")
-        if coreTouch and coreTouch:IsA("ScreenGui") then coreTouch.Enabled = false end
-    end)
-    log("🔒 Đã khóa chế độ PC", true)
-end
-
-local function unlockToMobile()
-    State.PCModeLocked = false
-    pcall(function()
-        local touchGui = PlayerGui:FindFirstChild("TouchGui")
-        if touchGui and touchGui:IsA("ScreenGui") then touchGui.Enabled = true end
-        local coreTouch = CoreGui:FindFirstChild("TouchGui")
-        if coreTouch and coreTouch:IsA("ScreenGui") then coreTouch.Enabled = true end
-    end)
-    pcall(function() GuiService:CloseInspectMenu() end)
-    log("📱 Đã chuyển lại Mobile", true)
-end
-
--- ========================================================
--- 🔒 STAY SERVER
--- ========================================================
-local function doBlockTeleport()
-    local function noop() return Enum.TeleportResult.Failure end
-    pcall(function() TeleportService.Teleport = noop end)
-    pcall(function() TeleportService.TeleportToPlaceInstance = noop end)
-    pcall(function() TeleportService.TeleportToPrivateServer = noop end)
-    pcall(function() TeleportService.TeleportToSpawnByName = noop end)
-    pcall(function() TeleportService.TeleportPartyAsync = noop end)
-    pcall(function() TeleportService.TeleportAsync = noop end)
-    pcall(function() TeleportService.TeleportToInstanceAsync = noop end)
-end
-
-local function doRestoreTeleport()
-    if OriginalTeleport.Teleport then
-        pcall(function() TeleportService.Teleport = OriginalTeleport.Teleport end)
-    end
-    if OriginalTeleport.TeleportToPlaceInstance then
-        pcall(function() TeleportService.TeleportToPlaceInstance = OriginalTeleport.TeleportToPlaceInstance end)
-    end
-    if OriginalTeleport.TeleportToPrivateServer then
-        pcall(function() TeleportService.TeleportToPrivateServer = OriginalTeleport.TeleportToPrivateServer end)
-    end
-    if OriginalTeleport.TeleportToSpawnByName then
-        pcall(function() TeleportService.TeleportToSpawnByName = OriginalTeleport.TeleportToSpawnByName end)
-    end
-    if OriginalTeleport.TeleportPartyAsync then
-        pcall(function() TeleportService.TeleportPartyAsync = OriginalTeleport.TeleportPartyAsync end)
-    end
-    if OriginalTeleport.TeleportAsync then
-        pcall(function() TeleportService.TeleportAsync = OriginalTeleport.TeleportAsync end)
-    end
-    if OriginalTeleport.TeleportToInstanceAsync then
-        pcall(function() TeleportService.TeleportToInstanceAsync = OriginalTeleport.TeleportToInstanceAsync end)
-    end
-end
-
-local function blockTeleport()
-    if not State.StayServer then return end
-    if State.ServerLocked then return end
-    State.ServerLocked = true
-    doBlockTeleport()
-    log("🔒 Đã chặn Teleport", true)
-end
-
-local function checkServerIntegrity()
-    if not State.StayServer then return true end
-    if game.PlaceId ~= State.LockedPlaceId or game.JobId ~= State.LockedJobId then
-        log("⚠️ Server thay đổi! Tắt Auto.")
-        State.Enabled = false
-        return false
-    end
-    return true
-end
-
--- ========================================================
--- 🔄 SERVER HOP
--- ========================================================
-local function getServerList()
-    local servers = {}
-    pcall(function()
-        local ok, result = pcall(function()
-            return TeleportService:GetSortedDataFromQueryName("")
-        end)
-        if ok and result then
-            local data = nil
-            if type(result) == "string" then
-                local ok2, d = pcall(function() return HttpService:JSONDecode(result) end)
-                if ok2 then data = d end
-            elseif type(result) == "table" then
-                data = result
-            end
-            if data and data.Data then
-                for _, s in ipairs(data.Data) do
-                    table.insert(servers, {
-                        id = s.Id,
-                        playing = s.Playing or 0,
-                        maxPlayers = s.MaxPlayers or 0,
-                    })
-                end
-            end
-        end
-    end)
-    return servers
-end
-
-local function hopToServer(targetId, targetPlayers, targetMax)
-    if State.Joining then return end
-    State.Joining = true
-    log(string.format("🔄 Hop tới server %s (%d/%d)",
-        tostring(targetId), targetPlayers or 0, targetMax or 0), true)
-    UpdateStatus(string.format("🔄 Hop tới %s...", tostring(targetId)))
-
-    doRestoreTeleport()
-    State.ServerLocked = false
-    task.wait(0.2)
-
-    local ok, err = pcall(function()
-        local fn = OriginalTeleport.TeleportToPlaceInstance
-        if fn then
-            fn(TeleportService, game.PlaceId, targetId, LocalPlayer)
-        else
-            TeleportService:TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer)
-        end
-    end)
-
-    if not ok then
-        log("❌ Lỗi teleport: " .. tostring(err), true)
-    end
-
-    task.wait(4)
-    if State.StayServer then
-        State.LockedPlaceId = game.PlaceId
-        State.LockedJobId = game.JobId
-        blockTeleport()
-    end
-    State.Joining = false
-end
-
-local function findMostPopulatedServer()
-    local servers = getServerList()
-    local best = nil
-    local currentJob = game.JobId
-    for _, s in ipairs(servers) do
-        if s.id ~= currentJob and (s.playing or 0) > 0 then
-            if not best or (s.playing or 0) > (best.playing or 0) then
-                best = s
-            end
-        end
-    end
-    return best
-end
-
-local function hopToPopulated()
-    if State.Joining then return end
-    if tick() - State.LastJoinAttempt < State.JoinCooldown then
-        log("⏳ Cooldown Server Hop...", true)
-        return
-    end
-    State.LastJoinAttempt = tick()
-
-    local best = findMostPopulatedServer()
-    if not best then
-        log("⚠️ Không tìm được server (API bị chặn).", true)
-        UpdateStatus("⚠️ Không tìm được server đông!")
-        return
-    end
-    hopToServer(best.id, best.playing, best.maxPlayers)
-end
-
--- ========================================================
--- 🔎 TIMER (FIX)
--- ========================================================
-local function scanTimer()
-    local best = nil
-    local function scan(parent)
-        if not parent then return end
-        for _, obj in ipairs(parent:GetDescendants()) do
-            if obj:IsA("TextLabel") and obj.Visible then
-                local text = obj.Text
-                if text then
-                    local num = text:match("^%s*(%d+%.%d+)%s*$")
-                    if num then
-                        local v = tonumber(num)
-                        if v and v >= 0 and v < 60 then
-                            local ap = obj.AbsolutePosition
-                            if ap.X < 600 then
-                                if not best or v < best then best = v end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    pcall(function() scan(PlayerGui) end)
-    pcall(function() scan(CoreGui) end)
-    return best
-end
-
-local function updateTimerState()
-    local v = scanTimer()
-    if not v then return false end
-
-    local prev = State.LastTimerValue
-    State.LastTimerValue = v
-
-    if prev == nil then
-        State.TimerPhase = (v > 0 and v <= 5) and "countdown" or "unknown"
-        State.TimerStartedCountUp = false
-        State.TimerZeroSeen = (v <= 0.05)
-        return false
-    end
-
-    local diff = v - prev
-
-    if diff < -0.01 then
-        State.TimerPhase = "countdown"
-        State.TimerStartedCountUp = false
-        if v <= 0.05 then State.TimerZeroSeen = true end
-        return false
-    elseif diff > 0.01 then
-        if State.TimerZeroSeen or prev <= 0.5 or State.TimerPhase == "countdown" then
-            State.TimerPhase = "counting_up"
-            State.TimerStartedCountUp = true
-            State.LastTimerChangeAt = tick()
-            return true
-        end
-        State.TimerPhase = "counting_up"
-        State.TimerStartedCountUp = true
-        State.LastTimerChangeAt = tick()
-        return true
-    end
-    return State.TimerStartedCountUp
-end
-
--- ========================================================
--- 🔎 MÀU XANH/ĐỎ
--- ========================================================
-local function isRedish(c)
-    return c.R > 0.6 and c.G < 0.4 and c.B < 0.4
-end
-local function isGreenish(c)
-    return c.G > 0.55 and c.R < 0.55
-end
-
-local function scanStepColors()
-    local hasRed, hasGreen = false, false
-    local function checkColor(color)
-        if not color then return end
-        if isRedish(color) then hasRed = true end
-        if isGreenish(color) then hasGreen = true end
-    end
-    local function scan(parent)
-        if not parent then return end
-        for _, obj in ipairs(parent:GetDescendants()) do
-            if obj.Visible and (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("Frame")) then
-                if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-                    if obj.BackgroundTransparency < 0.8 then checkColor(obj.BackgroundColor3) end
-                    checkColor(obj.TextColor3)
-                elseif obj:IsA("Frame") then
-                    if obj.BackgroundTransparency < 0.8 then checkColor(obj.BackgroundColor3) end
-                end
-            end
-        end
-    end
-    pcall(function() scan(PlayerGui) end)
-    pcall(function() scan(CoreGui) end)
-    return hasRed, hasGreen
-end
-
-local function scanWrongText()
-    local wrong = false
-    local function scan(parent)
-        if not parent then return end
-        for _, obj in ipairs(parent:GetDescendants()) do
-            if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
-                local t = obj.Text
-                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")
-                        or t:find("Quá nhiều phím sai") or t:find("Hoàn tác")) then
-                    wrong = true
-                    return
-                end
-            end
-        end
-    end
-    pcall(function() scan(PlayerGui) end)
-    pcall(function() scan(CoreGui) end)
-    return wrong
-end
-
--- ========================================================
--- 🔎 CHUỖI PHÍM
--- ========================================================
-local function scanTargetSequence()
-    local found = {}
-    local function scan(parent)
-        if not parent then return end
-        for _, obj in ipairs(parent:GetDescendants()) do
-            if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
-                local text = obj.Text
-                if text and #text == 1 and text:match("%a") then
-                    local ap = obj.AbsolutePosition
-                    local as = obj.AbsoluteSize
-                    if ap.Y < 350 and as.X >= 15 and as.X <= 100 and as.Y >= 15 and as.Y <= 100 then
-                        table.insert(found, { text = text:upper(), x = ap.X, y = ap.Y })
-                    end
-                end
-            end
-        end
-    end
-    pcall(function() scan(PlayerGui) end)
-    pcall(function() scan(CoreGui) end)
-    table.sort(found, function(a, b)
-        if math.abs(a.y - b.y) < 20 then return a.x < b.x end
-        return a.y < b.y
-    end)
-    local seq = {}
-    for _, item in ipairs(found) do table.insert(seq, item.text) end
-    return seq
-end
-
--- ========================================================
--- 🚀 SOLVE
--- ========================================================
-local function doSolve(sequence)
-    if State.Solving then return end
-    State.Solving = true
-
-    local n = #sequence
-    local total = math.clamp(State.TotalTime, State.MinTime, State.MaxTime)
-    local baseDelay = total / n
-    local baseHold = math.min(0.04, baseDelay * 0.4)
-
-    log(string.format("▶️ Bấm %d phím trong %ds", n, total), true)
-    UpdateStatus(string.format("▶️ Đang giải (%d phím)", n))
-
-    for i, key in ipairs(sequence) do
-        if not State.Enabled then break end
-        if not checkServerIntegrity() then break end
-
-        local hasRed = scanStepColors()
-        if hasRed then
-            pressBackspace()
-            UpdateStatus("⚠️ Đỏ -> Backspace")
-            State.BackspaceCooldown = tick() + 0.6
-            task.wait(0.6)
-        end
-
-        pressKey(key, baseHold)
-        local d = jitter(baseDelay, 0.12)
-        d = math.max(0.01, d)
-        UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, key))
-        task.wait(d)
-    end
-
-    State.Solving = false
-    State.LastSolveAt = tick()
-    log("✅ Xong chuỗi!", true)
-end
-
-local function autoLoop()
-    while true do
-        if State.Enabled then
-            if not checkServerIntegrity() then
-                State.Enabled = false
-            else
-                if not State.PCModeLocked then lockPCMode() end
-
-                local startedUp = updateTimerState()
-                local hasRed, hasGreen = scanStepColors()
-                local wrongText = scanWrongText()
-
-                if (hasRed or wrongText) and tick() > State.BackspaceCooldown then
-                    pressBackspace()
-                    State.BackspaceCooldown = tick() + 0.6
-                    UpdateStatus("⚠️ SAI -> Backspace")
-                    task.wait(0.3)
-                end
-
-                local sequence = scanTargetSequence()
-                local seqStr = table.concat(sequence, "")
-
-                if startedUp and #sequence > 0 and not State.Solving and not State.Running
-                   and not hasRed and not wrongText then
-                    local isNew = (seqStr ~= State.LastSequence)
-                    local cooledDown = (tick() - State.LastSolveAt) > 3
-                    if isNew or cooledDown then
-                        State.LastSequence = seqStr
-                        State.Running = true
-                        doSolve(sequence)
-                        State.Running = false
-                    end
-                end
-
-                if State.TimerPhase == "countdown" then
-                    UpdateStatus(string.format("⏳ Đếm ngược... (%.2fs)", State.LastTimerValue or 0))
-                elseif startedUp then
-                    UpdateStatus(string.format("▶️ Đang chạy (%.2fs) - %d phím",
-                        State.LastTimerValue or 0, #sequence))
-                else
-                    UpdateStatus("🔍 Đang tìm timer...")
-                end
-            end
-        else
-            UpdateStatus("💤 Auto đang TẮT")
-        end
-
-        task.wait(jitter(0.15, 0.3))
-    end
-end
-
--- ========================================================
--- 🎨 UI (VẼ TRƯỚC - GẮN LOGIC SAU)
+-- 🎨 UI - PHẢI TẠO TRƯỚC KHI LOGIC CHẠY
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -568,13 +85,13 @@ local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "NGPHU_HUB_Rubik"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
--- Fallback: CoreGui có thể bị chặn -> thử PlayerGui
-local guiParentOk = pcall(function() ScreenGui.Parent = CoreGui end)
-if not guiParentOk or not ScreenGui.Parent then
+-- Thử CoreGui, fallback PlayerGui
+local parentOk = pcall(function() ScreenGui.Parent = CoreGui end)
+if not parentOk or not ScreenGui.Parent then
     pcall(function() ScreenGui.Parent = PlayerGui end)
 end
 
--- Nút 🔥
+-- Nút 🔥 mở menu
 local OpenBtn = Instance.new("TextButton")
 OpenBtn.Name = "OpenBtn"
 OpenBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -626,7 +143,6 @@ MenuStroke.Thickness = 1.5
 MenuStroke.Transparency = 0.3
 
 local Header = Instance.new("Frame")
-Header.Name = "Header"
 Header.Size = UDim2.new(1, 0, 0, 42)
 Header.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 Header.BorderSizePixel = 0
@@ -703,7 +219,7 @@ SliderKnob.ZIndex = 2
 SliderKnob.Parent = SliderBg
 Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1, 0)
 
-local Status = Instance.new("TextLabel")
+Status = Instance.new("TextLabel")
 Status.Size = UDim2.new(1, -24, 0, 40)
 Status.Position = UDim2.new(0, 12, 0, 150)
 Status.BackgroundTransparency = 1
@@ -714,10 +230,6 @@ Status.Font = Enum.Font.Gotham
 Status.TextXAlignment = Enum.TextXAlignment.Left
 Status.TextWrapped = true
 Status.Parent = Menu
-
-function UpdateStatus(txt)
-    if Status then Status.Text = txt end
-end
 
 local MobileBtn = Instance.new("TextButton")
 MobileBtn.Size = UDim2.new(1, -24, 0, 38)
@@ -783,7 +295,7 @@ local Hint = Instance.new("TextLabel")
 Hint.Size = UDim2.new(1, -24, 0, 100)
 Hint.Position = UDim2.new(0, 12, 0, 402)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Chỉ giải khi timer TĂNG từ 0.\n⏳ Đếm ngược 5->0: không giải.\n🔄 Server Hop: khôi phục Teleport rồi hop.\n🔥 Menu | ON/OFF bật tắt nhanh (F9)."
+Hint.Text = "💡 Chỉ giải khi timer TĂNG từ 0.\n⏳ Đếm ngược 5->0: không giải.\n🔄 Server Hop: khôi phục Teleport rồi hop."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -793,7 +305,7 @@ Hint.TextYAlignment = Enum.TextYAlignment.Top
 Hint.Parent = Menu
 
 -- ========================================================
--- 🎚️ SLIDER
+-- 🎚️ SLIDER LOGIC
 -- ========================================================
 local draggingSlider = false
 local function updateTimeFromRatio(ratio)
@@ -804,7 +316,6 @@ local function updateTimeFromRatio(ratio)
     SliderKnob.Position = UDim2.new(ratio, -9, 0.5, -9)
     TimeLabel.Text = string.format("⏱️ Thời gian giải: %.1fs (2s - 20s)", t)
 end
-
 updateTimeFromRatio((State.TotalTime - State.MinTime) / (State.MaxTime - State.MinTime))
 
 local function handleSlider(input)
@@ -837,20 +348,16 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ========================================================
--- 🖐️ KÉO THẢ / CLICK
+-- 🧰 HÀM KÉO THẢ & CLICK (SAU KHI CÓ UI)
 -- ========================================================
 local function setupButton(btn, onClick)
     local startPos, startAbs, moved = nil, nil, false
-
     btn.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
-            startPos = input.Position
-            startAbs = btn.Position
-            moved = false
+            startPos = input.Position; startAbs = btn.Position; moved = false
         end
     end)
-
     UserInputService.InputChanged:Connect(function(input)
         if not startPos then return end
         if input.UserInputType == Enum.UserInputType.MouseMovement
@@ -863,7 +370,6 @@ local function setupButton(btn, onClick)
             )
         end
     end)
-
     UserInputService.InputEnded:Connect(function(input)
         if not startPos then return end
         if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -879,18 +385,13 @@ local function setupButton(btn, onClick)
 end
 
 local function setupDragOnly(handle, target)
-    local dragging = false
-    local startPos, startTargetPos
-
+    local dragging, startPos, startTargetPos = false, nil, nil
     handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = true
-            startPos = input.Position
-            startTargetPos = target.Position
+            dragging = true; startPos = input.Position; startTargetPos = target.Position
         end
     end)
-
     UserInputService.InputChanged:Connect(function(input)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
         or input.UserInputType == Enum.UserInputType.Touch) then
@@ -901,12 +402,9 @@ local function setupDragOnly(handle, target)
             )
         end
     end)
-
     UserInputService.InputEnded:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
-            dragging = false
-        end
+        or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
     end)
 end
 
@@ -936,28 +434,48 @@ local function toggleAuto()
     end
 end
 
--- Gắn sự kiện
 setupButton(OpenBtn, function()
     Menu.Visible = not Menu.Visible
     if Menu.Visible then
-        Menu.Position = UDim2.new(0, OpenBtn.Position.X.Offset + 65,
-            0, OpenBtn.Position.Y.Offset)
+        Menu.Position = UDim2.new(0, OpenBtn.Position.X.Offset + 65, 0, OpenBtn.Position.Y.Offset)
     end
 end)
-
-setupButton(QuickBtn, function() toggleAuto() end)
+setupButton(QuickBtn, toggleAuto)
 setupDragOnly(Header, Menu)
 
-MinBtn.MouseButton1Click:Connect(function()
-    Menu.Visible = false
-end)
+MinBtn.MouseButton1Click:Connect(function() Menu.Visible = false end)
+AutoToggle.MouseButton1Click:Connect(toggleAuto)
 
 UserInputService.InputBegan:Connect(function(input, processed)
     if processed then return end
     if input.KeyCode == Enum.KeyCode.F9 then toggleAuto() end
 end)
 
-AutoToggle.MouseButton1Click:Connect(function() toggleAuto() end)
+-- ========================================================
+-- 🔒 PC / MOBILE
+-- ========================================================
+local function lockPCMode()
+    if State.PCModeLocked then return end
+    State.PCModeLocked = true
+    pcall(function()
+        local touchGui = PlayerGui:FindFirstChild("TouchGui")
+        if touchGui and touchGui:IsA("ScreenGui") then touchGui.Enabled = false end
+        local coreTouch = CoreGui:FindFirstChild("TouchGui")
+        if coreTouch and coreTouch:IsA("ScreenGui") then coreTouch.Enabled = false end
+    end)
+end
+
+local function unlockToMobile()
+    State.PCModeLocked = false
+    pcall(function()
+        local touchGui = PlayerGui:FindFirstChild("TouchGui")
+        if touchGui and touchGui:IsA("ScreenGui") then touchGui.Enabled = true end
+        local coreTouch = CoreGui:FindFirstChild("TouchGui")
+        if coreTouch and coreTouch:IsA("ScreenGui") then coreTouch.Enabled = true end
+    end)
+    pcall(function() GuiService:CloseInspectMenu() end)
+    log("📱 Đã chuyển lại Mobile", true)
+end
 
 MobileBtn.MouseButton1Click:Connect(function()
     if State.Enabled then toggleAuto() end
@@ -975,6 +493,132 @@ AntiBanBtn.MouseButton1Click:Connect(function()
         AntiBanBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
     end
 end)
+
+-- ========================================================
+-- 🔒 STAY SERVER + SERVER HOP
+-- ========================================================
+local OriginalTeleport = {}
+pcall(function()
+    OriginalTeleport.Teleport = TeleportService.Teleport
+    OriginalTeleport.TeleportToPlaceInstance = TeleportService.TeleportToPlaceInstance
+    OriginalTeleport.TeleportToPrivateServer = TeleportService.TeleportToPrivateServer
+    OriginalTeleport.TeleportToSpawnByName = TeleportService.TeleportToSpawnByName
+    OriginalTeleport.TeleportPartyAsync = TeleportService.TeleportPartyAsync
+    OriginalTeleport.TeleportAsync = TeleportService.TeleportAsync
+    OriginalTeleport.TeleportToInstanceAsync = TeleportService.TeleportToInstanceAsync
+end)
+
+local function doBlockTeleport()
+    local function noop() return Enum.TeleportResult.Failure end
+    pcall(function() TeleportService.Teleport = noop end)
+    pcall(function() TeleportService.TeleportToPlaceInstance = noop end)
+    pcall(function() TeleportService.TeleportToPrivateServer = noop end)
+    pcall(function() TeleportService.TeleportToSpawnByName = noop end)
+    pcall(function() TeleportService.TeleportPartyAsync = noop end)
+    pcall(function() TeleportService.TeleportAsync = noop end)
+    pcall(function() TeleportService.TeleportToInstanceAsync = noop end)
+end
+
+local function doRestoreTeleport()
+    if OriginalTeleport.Teleport then pcall(function() TeleportService.Teleport = OriginalTeleport.Teleport end) end
+    if OriginalTeleport.TeleportToPlaceInstance then pcall(function() TeleportService.TeleportToPlaceInstance = OriginalTeleport.TeleportToPlaceInstance end) end
+    if OriginalTeleport.TeleportToPrivateServer then pcall(function() TeleportService.TeleportToPrivateServer = OriginalTeleport.TeleportToPrivateServer end) end
+    if OriginalTeleport.TeleportToSpawnByName then pcall(function() TeleportService.TeleportToSpawnByName = OriginalTeleport.TeleportToSpawnByName end) end
+    if OriginalTeleport.TeleportPartyAsync then pcall(function() TeleportService.TeleportPartyAsync = OriginalTeleport.TeleportPartyAsync end) end
+    if OriginalTeleport.TeleportAsync then pcall(function() TeleportService.TeleportAsync = OriginalTeleport.TeleportAsync end) end
+    if OriginalTeleport.TeleportToInstanceAsync then pcall(function() TeleportService.TeleportToInstanceAsync = OriginalTeleport.TeleportToInstanceAsync end) end
+end
+
+local function blockTeleport()
+    if not State.StayServer then return end
+    if State.ServerLocked then return end
+    State.ServerLocked = true
+    doBlockTeleport()
+end
+
+local function checkServerIntegrity()
+    if not State.StayServer then return true end
+    if game.PlaceId ~= State.LockedPlaceId or game.JobId ~= State.LockedJobId then
+        State.Enabled = false
+        return false
+    end
+    return true
+end
+
+local function getServerList()
+    local servers = {}
+    pcall(function()
+        local ok, result = pcall(function()
+            return TeleportService:GetSortedDataFromQueryName("")
+        end)
+        if ok and result then
+            local data = nil
+            if type(result) == "string" then
+                local ok2, d = pcall(function() return HttpService:JSONDecode(result) end)
+                if ok2 then data = d end
+            elseif type(result) == "table" then
+                data = result
+            end
+            if data and data.Data then
+                for _, s in ipairs(data.Data) do
+                    table.insert(servers, {
+                        id = s.Id, playing = s.Playing or 0, maxPlayers = s.MaxPlayers or 0,
+                    })
+                end
+            end
+        end
+    end)
+    return servers
+end
+
+local function findMostPopulatedServer()
+    local servers = getServerList()
+    local best = nil
+    local currentJob = game.JobId
+    for _, s in ipairs(servers) do
+        if s.id ~= currentJob and (s.playing or 0) > 0 then
+            if not best or (s.playing or 0) > (best.playing or 0) then best = s end
+        end
+    end
+    return best
+end
+
+local function hopToServer(targetId, targetPlayers, targetMax)
+    if State.Joining then return end
+    State.Joining = true
+    UpdateStatus(string.format("🔄 Hop tới %s...", tostring(targetId)))
+
+    doRestoreTeleport()
+    State.ServerLocked = false
+    task.wait(0.2)
+
+    local ok, err = pcall(function()
+        local fn = OriginalTeleport.TeleportToPlaceInstance
+        if fn then fn(TeleportService, game.PlaceId, targetId, LocalPlayer)
+        else TeleportService:TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer) end
+    end)
+    if not ok then log("❌ Lỗi teleport: " .. tostring(err), true) end
+
+    task.wait(4)
+    if State.StayServer then
+        State.LockedPlaceId = game.PlaceId
+        State.LockedJobId = game.JobId
+        blockTeleport()
+    end
+    State.Joining = false
+end
+
+local function hopToPopulated()
+    if State.Joining then return end
+    if tick() - State.LastJoinAttempt < State.JoinCooldown then return end
+    State.LastJoinAttempt = tick()
+    local best = findMostPopulatedServer()
+    if not best then
+        UpdateStatus("⚠️ Không tìm được server đông!")
+        return
+    end
+    hopToServer(best.id, best.playing, best.maxPlayers)
+end
 
 StayServerBtn.MouseButton1Click:Connect(function()
     State.StayServer = not State.StayServer
@@ -1002,28 +646,267 @@ AutoJoinBtn.MouseButton1Click:Connect(function()
     end
 end)
 
-JoinNowBtn.MouseButton1Click:Connect(function()
-    hopToPopulated()
-end)
+JoinNowBtn.MouseButton1Click:Connect(hopToPopulated)
 
 -- ========================================================
--- 🚀 KHỞI CHẠY
+-- 🚀 SOLVE LOGIC
+-- ========================================================
+local KEY_MAP = {}
+for _, kc in pairs(Enum.KeyCode:GetEnumItems()) do
+    if #kc.Name == 1 then KEY_MAP[kc.Name:upper()] = kc end
+end
+
+local function pressKey(char, holdTime)
+    char = tostring(char):upper()
+    local kc = KEY_MAP[char]
+    if not kc then return end
+    pcall(function()
+        local hold = jitter(holdTime or 0.03, 0.25)
+        hold = math.clamp(hold, 0.02, 0.15)
+        VirtualInputManager:SendKeyEvent(true, kc, false, game)
+        task.wait(hold)
+        VirtualInputManager:SendKeyEvent(false, kc, false, game)
+    end)
+end
+
+local function pressBackspace()
+    pcall(function()
+        local kc = Enum.KeyCode.Backspace
+        local hold = jitter(0.04, 0.25)
+        VirtualInputManager:SendKeyEvent(true, kc, false, game)
+        task.wait(hold)
+        VirtualInputManager:SendKeyEvent(false, kc, false, game)
+    end)
+end
+
+local function scanTimer()
+    local best = nil
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if obj:IsA("TextLabel") and obj.Visible then
+                local text = obj.Text
+                if text then
+                    local num = text:match("^%s*(%d+%.%d+)%s*$")
+                    if num then
+                        local v = tonumber(num)
+                        if v and v >= 0 and v < 60 then
+                            local ap = obj.AbsolutePosition
+                            if ap.X < 600 then
+                                if not best or v < best then best = v end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+    return best
+end
+
+local function updateTimerState()
+    local v = scanTimer()
+    if not v then return false end
+    local prev = State.LastTimerValue
+    State.LastTimerValue = v
+    if prev == nil then
+        State.TimerPhase = (v > 0 and v <= 5) and "countdown" or "unknown"
+        State.TimerStartedCountUp = false
+        State.TimerZeroSeen = (v <= 0.05)
+        return false
+    end
+    local diff = v - prev
+    if diff < -0.01 then
+        State.TimerPhase = "countdown"
+        State.TimerStartedCountUp = false
+        if v <= 0.05 then State.TimerZeroSeen = true end
+        return false
+    elseif diff > 0.01 then
+        if State.TimerZeroSeen or prev <= 0.5 or State.TimerPhase == "countdown" then
+            State.TimerPhase = "counting_up"
+            State.TimerStartedCountUp = true
+            return true
+        end
+        State.TimerPhase = "counting_up"
+        State.TimerStartedCountUp = true
+        return true
+    end
+    return State.TimerStartedCountUp
+end
+
+local function isRedish(c) return c.R > 0.6 and c.G < 0.4 and c.B < 0.4 end
+local function isGreenish(c) return c.G > 0.55 and c.R < 0.55 end
+
+local function scanStepColors()
+    local hasRed, hasGreen = false, false
+    local function checkColor(color)
+        if not color then return end
+        if isRedish(color) then hasRed = true end
+        if isGreenish(color) then hasGreen = true end
+    end
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if obj.Visible and (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("Frame")) then
+                if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+                    if obj.BackgroundTransparency < 0.8 then checkColor(obj.BackgroundColor3) end
+                    checkColor(obj.TextColor3)
+                elseif obj:IsA("Frame") then
+                    if obj.BackgroundTransparency < 0.8 then checkColor(obj.BackgroundColor3) end
+                end
+            end
+        end
+    end
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+    return hasRed, hasGreen
+end
+
+local function scanWrongText()
+    local wrong = false
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
+                local t = obj.Text
+                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")
+                        or t:find("Quá nhiều phím sai") or t:find("Hoàn tác")) then
+                    wrong = true
+                    return
+                end
+            end
+        end
+    end
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+    return wrong
+end
+
+local function scanTargetSequence()
+    local found = {}
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
+                local text = obj.Text
+                if text and #text == 1 and text:match("%a") then
+                    local ap = obj.AbsolutePosition
+                    local as = obj.AbsoluteSize
+                    if ap.Y < 350 and as.X >= 15 and as.X <= 100 and as.Y >= 15 and as.Y <= 100 then
+                        table.insert(found, { text = text:upper(), x = ap.X, y = ap.Y })
+                    end
+                end
+            end
+        end
+    end
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+    table.sort(found, function(a, b)
+        if math.abs(a.y - b.y) < 20 then return a.x < b.x end
+        return a.y < b.y
+    end)
+    local seq = {}
+    for _, item in ipairs(found) do table.insert(seq, item.text) end
+    return seq
+end
+
+local function doSolve(sequence)
+    if State.Solving then return end
+    State.Solving = true
+    local n = #sequence
+    local total = math.clamp(State.TotalTime, State.MinTime, State.MaxTime)
+    local baseDelay = total / n
+    local baseHold = math.min(0.04, baseDelay * 0.4)
+
+    UpdateStatus(string.format("▶️ Đang giải (%d phím)", n))
+
+    for i, key in ipairs(sequence) do
+        if not State.Enabled then break end
+        if not checkServerIntegrity() then break end
+
+        local hasRed = scanStepColors()
+        if hasRed then
+            pressBackspace()
+            UpdateStatus("⚠️ Đỏ -> Backspace")
+            State.BackspaceCooldown = tick() + 0.6
+            task.wait(0.6)
+        end
+
+        pressKey(key, baseHold)
+        local d = math.max(0.01, jitter(baseDelay, 0.12))
+        UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, key))
+        task.wait(d)
+    end
+    State.Solving = false
+    State.LastSolveAt = tick()
+end
+
+local function autoLoop()
+    while true do
+        if State.Enabled then
+            if not checkServerIntegrity() then
+                State.Enabled = false
+                AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
+                AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+                QuickBtn.Text = "OFF"
+                QuickBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+                QuickStroke.Color = Color3.fromRGB(120, 120, 130)
+            else
+                if not State.PCModeLocked then lockPCMode() end
+
+                local startedUp = updateTimerState()
+                local hasRed = scanStepColors()
+                local wrongText = scanWrongText()
+
+                if (hasRed or wrongText) and tick() > State.BackspaceCooldown then
+                    pressBackspace()
+                    State.BackspaceCooldown = tick() + 0.6
+                    UpdateStatus("⚠️ SAI -> Backspace")
+                    task.wait(0.3)
+                end
+
+                local sequence = scanTargetSequence()
+                local seqStr = table.concat(sequence, "")
+
+                if startedUp and #sequence > 0 and not State.Solving and not State.Running
+                   and not hasRed and not wrongText then
+                    local isNew = (seqStr ~= State.LastSequence)
+                    local cooledDown = (tick() - State.LastSolveAt) > 3
+                    if isNew or cooledDown then
+                        State.LastSequence = seqStr
+                        State.Running = true
+                        doSolve(sequence)
+                        State.Running = false
+                    end
+                end
+
+                if State.TimerPhase == "countdown" then
+                    UpdateStatus(string.format("⏳ Đếm ngược... (%.2fs)", State.LastTimerValue or 0))
+                elseif startedUp then
+                    UpdateStatus(string.format("▶️ Đang chạy (%.2fs) - %d phím",
+                        State.LastTimerValue or 0, #sequence))
+                else
+                    UpdateStatus("🔍 Đang tìm timer...")
+                end
+            end
+        else
+            UpdateStatus("💤 Auto đang TẮT")
+        end
+        task.wait(jitter(0.15, 0.3))
+    end
+end
+
+-- ========================================================
+-- 🚀 START
 -- ========================================================
 pcall(function()
     if State.StayServer then blockTeleport() end
 end)
 
 pcall(function()
-    if State.AutoJoinPopulated then
-        task.spawn(function()
-            task.wait(3)
-            hopToPopulated()
-        end)
-    end
-end)
-
-pcall(function()
     task.spawn(autoLoop)
 end)
 
-log("✅ NGPHU HUB - Rubik v15 đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v16 đã load! Bấm 🔥 để mở menu.")
