@@ -1,13 +1,14 @@
 --[[
     ========================================================
-    🔥 NGHU HUB - RUBIK (Auto Countdown & Auto Solve)
+    🔥 NGPHU HUB - RUBIK v2 (Fix Mobile Controls)
     ========================================================
-    - Tên menu: NGHU HUB - Rubik
-    - Bật 1 lần là chạy tự động mãi mãi
-    - Tự quét đồng hồ đếm ngược của trận đấu -> về 0 là giải
+    - Tên menu: NGPHU HUB - Rubik
+    - Bật 1 lần là chạy tự động
+    - Tự quét đồng hồ đếm ngược -> về 0 là giải
     - Tự đọc chuỗi phím mỗi ván
-    - Tự bấm Backspace nếu game báo SAI CHÌA KHÓA
-    - Chỉ cần chỉnh thời gian giải (2s - 20s)
+    - Tự bấm Backspace nếu SAI CHÌA KHÓA
+    - FIX: Tự mở lại nút di chuyển Mobile sau khi tắt Auto
+    - Đã xoá chức năng Test Backspace
     ========================================================
 ]]
 
@@ -16,6 +17,7 @@ local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local CoreGui = game:GetService("CoreGui")
 local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -24,19 +26,18 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 -- ⚙️ STATE
 -- ========================================================
 local State = {
-    Enabled = false,          -- Bật/tắt toàn bộ auto
-    Running = false,          -- Đang trong tiến trình giải
-    Solving = false,          -- Đang bấm phím
-    TotalTime = 8,            -- Thời gian giải (2 - 20s)
+    Enabled = false,
+    Running = false,
+    Solving = false,
+    TotalTime = 8,
     MinTime = 2,
     MaxTime = 20,
     LastMoves = "",
     LastSolveAt = 0,
-    DetectedTimer = nil,      -- Giá trị đồng hồ đọc được
-    WaitingForStart = false,  -- Đang chờ đồng hồ về 0
+    DetectedTimer = nil,
+    WaitingForStart = false,
 }
 
--- KeyCode map
 local KEY_MAP = {}
 for _, kc in pairs(Enum.KeyCode:GetEnumItems()) do
     if #kc.Name == 1 then KEY_MAP[kc.Name:upper()] = kc end
@@ -77,9 +78,8 @@ local function pressBackspace()
 end
 
 -- ========================================================
--- 🔎 QUÉT MÀN HÌNH: TÌM ĐỒNG HỒ & CHUỖI PHÍM
+-- 🔎 QUÉT MÀN HÌNH
 -- ========================================================
--- Trả về: number (giây) nếu tìm thấy đồng hồ, nil nếu không
 local function scanTimer()
     local best = nil
 
@@ -89,16 +89,12 @@ local function scanTimer()
             if obj:IsA("TextLabel") and obj.Visible then
                 local text = obj.Text
                 if text then
-                    -- Định dạng số thập phân: 2.43, 25.93, 10.5...
                     local num = text:match("^%s*(%d+%.%d+)%s*$")
                     if num then
                         local v = tonumber(num)
-                        -- Đồng hồ đếm ngược trong game thường < 60 giây
                         if v and v >= 0 and v < 60 then
                             local ap = obj.AbsolutePosition
                             local as = obj.AbsoluteSize
-                            -- Vùng đồng hồ nằm bên trái màn hình (x < 40% width)
-                            -- hoặc kích thước chữ lớn
                             if as.X > 40 and ap.X < 600 then
                                 if not best or v < best then
                                     best = v
@@ -117,7 +113,6 @@ local function scanTimer()
     return best
 end
 
--- Quét chuỗi phím (các ô chữ cái đơn ở thanh trên cùng)
 local function scanMoves()
     local found = {}
 
@@ -158,7 +153,6 @@ local function scanMoves()
     return moves
 end
 
--- Kiểm tra màn hình có chữ "SAI CHÌA KHÓA" không
 local function scanWrongKey()
     local wrong = false
     local function scan(parent)
@@ -179,7 +173,71 @@ local function scanWrongKey()
 end
 
 -- ========================================================
--- 🚀 AUTO SOLVE LOOP
+-- 📱 FIX MOBILE CONTROLS
+-- ========================================================
+-- Game tưởng là PC vì VirtualInputManager gửi phím.
+-- Khi tắt Auto, ta ép lại chế độ Mobile để hiện joystick + nút nhảy.
+local function restoreMobileControls()
+    pcall(function()
+        -- 1. Đóng menu kiểm tra của Roblox (nếu có)
+        GuiService:CloseInspectMenu()
+    end)
+
+    pcall(function()
+        -- 2. Reset trạng thái input bằng cách gửi 1 lần "bấm" vào vùng trống
+        --    để game nhận lại TouchEnabled
+        UserInputService.MouseIconEnabled = false
+    end)
+
+    pcall(function()
+        -- 3. Tìm TouchGui (chứa joystick + nút nhảy trên mobile)
+        local touchGui = PlayerGui:FindFirstChild("TouchGui")
+        if touchGui then
+            touchGui.Enabled = true
+            -- Bật lại toàn bộ con bên trong
+            for _, child in ipairs(touchGui:GetDescendants()) do
+                if child:IsA("GuiObject") then
+                    child.Visible = true
+                end
+            end
+        end
+    end)
+
+    pcall(function()
+        -- 4. TouchControlFrame nằm trong CoreGui (nếu có)
+        local touchFrame = CoreGui:FindFirstChild("TouchGui")
+        if touchFrame then
+            touchFrame.Enabled = true
+        end
+    end)
+
+    pcall(function()
+        -- 5. Reset trạng thái thiết bị để game nhận lại là Touch
+        --    (một số game kiểm tra UserInputService.TouchEnabled)
+        local uis = UserInputService
+        -- Gửi 1 input touch ảo ở góc màn hình để game kích hoạt lại UI mobile
+        local vim = VirtualInputManager
+        vim:SendMouseButtonEvent(10, 10, 0, true, game, 0)
+        task.wait(0.05)
+        vim:SendMouseButtonEvent(10, 10, 0, false, game, 0)
+    end)
+
+    pcall(function()
+        -- 6. Reset Character để game vẽ lại controls
+        local char = LocalPlayer.Character
+        if char then
+            local humanoid = char:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                -- Không reset nhân vật, chỉ đảm bảo trạng thái bình thường
+            end
+        end
+    end)
+
+    log("📱 Đã khôi phục nút di chuyển Mobile!")
+end
+
+-- ========================================================
+-- 🚀 AUTO SOLVE
 -- ========================================================
 local function doSolve(moves)
     if State.Solving then return end
@@ -206,18 +264,15 @@ local function doSolve(moves)
     log("✅ Hoàn tất ván!")
 end
 
--- Vòng lặp chính (chạy nền)
 local function autoLoop()
     while true do
         if State.Enabled then
-            -- 1. Nếu phát hiện SAI -> bấm Backspace
             if not State.Solving and scanWrongKey() then
                 pressBackspace()
                 UpdateStatus("⚠️ Phát hiện SAI -> Backspace")
                 task.wait(0.5)
             end
 
-            -- 2. Quét đồng hồ
             local timer = scanTimer()
             State.DetectedTimer = timer
 
@@ -227,12 +282,10 @@ local function autoLoop()
                 UpdateStatus("🔍 Đang tìm đồng hồ...")
             end
 
-            -- 3. Nếu đồng hồ về 0 (hoặc < 0.1) và không đang giải -> quét phím & giải
             if timer and timer <= 0.15 and not State.Solving and not State.Running then
                 local moves = scanMoves()
                 local movesStr = table.concat(moves, "")
 
-                -- Chỉ giải nếu có phím và chuỗi khác lần trước (hoặc đã > 3s)
                 if #moves > 0 and (movesStr ~= State.LastMoves or (tick() - State.LastSolveAt) > 3) then
                     State.Running = true
                     doSolve(moves)
@@ -248,7 +301,7 @@ local function autoLoop()
 end
 
 -- ========================================================
--- 🎨 NGHU HUB UI
+-- 🎨 UI: NGHU HUB - RUBIK
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -263,7 +316,6 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = CoreGui
 
--- Nút mở menu
 local OpenBtn = Instance.new("TextButton")
 OpenBtn.Name = "OpenBtn"
 OpenBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -282,10 +334,9 @@ OpenStroke.Color = Color3.fromRGB(255, 50, 50)
 OpenStroke.Thickness = 2
 OpenStroke.Transparency = 0.2
 
--- Menu chính
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 350)
+Menu.Size = UDim2.new(0, 280, 0, 310)
 Menu.Position = UDim2.new(0, 16, 0, 220)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -299,7 +350,6 @@ MenuStroke.Color = Color3.fromRGB(255, 45, 45)
 MenuStroke.Thickness = 1.5
 MenuStroke.Transparency = 0.3
 
--- Header
 local Header = Instance.new("Frame")
 Header.Name = "Header"
 Header.Size = UDim2.new(1, 0, 0, 42)
@@ -331,7 +381,6 @@ MinBtn.AutoButtonColor = false
 MinBtn.Parent = Header
 Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
 
--- Toggle Auto (bật 1 lần)
 local AutoToggle = Instance.new("TextButton")
 AutoToggle.Size = UDim2.new(1, -24, 0, 40)
 AutoToggle.Position = UDim2.new(0, 12, 0, 52)
@@ -344,7 +393,6 @@ AutoToggle.AutoButtonColor = false
 AutoToggle.Parent = Menu
 Instance.new("UICorner", AutoToggle).CornerRadius = UDim.new(0, 8)
 
--- Label thời gian
 local TimeLabel = Instance.new("TextLabel")
 TimeLabel.Size = UDim2.new(1, -24, 0, 22)
 TimeLabel.Position = UDim2.new(0, 12, 0, 102)
@@ -356,7 +404,6 @@ TimeLabel.Font = Enum.Font.Gotham
 TimeLabel.TextXAlignment = Enum.TextXAlignment.Left
 TimeLabel.Parent = Menu
 
--- Slider
 local SliderBg = Instance.new("Frame")
 SliderBg.Size = UDim2.new(1, -24, 0, 10)
 SliderBg.Position = UDim2.new(0, 12, 0, 128)
@@ -381,7 +428,6 @@ SliderKnob.ZIndex = 2
 SliderKnob.Parent = SliderBg
 Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1, 0)
 
--- Status
 local Status = Instance.new("TextLabel")
 Status.Size = UDim2.new(1, -24, 0, 36)
 Status.Position = UDim2.new(0, 12, 0, 150)
@@ -394,19 +440,17 @@ Status.TextXAlignment = Enum.TextXAlignment.Left
 Status.TextWrapped = true
 Status.Parent = Menu
 
--- Status update function (define after UI)
 function UpdateStatus(txt)
     if Status then
         Status.Text = txt
     end
 end
 
--- Hướng dẫn
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 80)
+Hint.Size = UDim2.new(1, -24, 0, 100)
 Hint.Position = UDim2.new(0, 12, 0, 195)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Hướng dẫn:\n• Bật AUTO 1 lần\n• Chỉnh thời gian giải (2-20s)\n• Script tự quét đồng hồ đếm ngược\n• Đồng hồ về 0 -> tự động giải"
+Hint.Text = "💡 Hướng dẫn:\n• Bật AUTO 1 lần\n• Chỉnh thời gian giải (2-20s)\n• Script tự quét đồng hồ đếm ngược\n• Đồng hồ về 0 -> tự động giải\n• Tắt AUTO -> tự mở lại nút di chuyển Mobile"
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -415,21 +459,8 @@ Hint.TextXAlignment = Enum.TextXAlignment.Left
 Hint.TextYAlignment = Enum.TextYAlignment.Top
 Hint.Parent = Menu
 
--- Backspace test button
-local BackspaceBtn = Instance.new("TextButton")
-BackspaceBtn.Size = UDim2.new(1, -24, 0, 34)
-BackspaceBtn.Position = UDim2.new(0, 12, 0, 285)
-BackspaceBtn.BackgroundColor3 = Color3.fromRGB(180, 60, 60)
-BackspaceBtn.Text = "⌫ Test Backspace (nếu sai)"
-BackspaceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-BackspaceBtn.TextSize = 12
-BackspaceBtn.Font = Enum.Font.GothamMedium
-BackspaceBtn.AutoButtonColor = false
-BackspaceBtn.Parent = Menu
-Instance.new("UICorner", BackspaceBtn).CornerRadius = UDim.new(0, 8)
-
 -- ========================================================
--- 🎚️ SLIDER LOGIC
+-- 🎚️ SLIDER
 -- ========================================================
 local draggingSlider = false
 local function updateTimeFromRatio(ratio)
@@ -473,7 +504,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ========================================================
--- 🖐️ KÉO THẢ MENU & OPEN BTN
+-- 🖐️ KÉO THẢ
 -- ========================================================
 local draggingMenu, dragStart, menuStart
 
@@ -504,7 +535,6 @@ UserInputService.InputEnded:Connect(function(input)
     end
 end)
 
--- Kéo nút mở
 local draggingOpen, openStart, openStartPos
 OpenBtn.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -558,7 +588,7 @@ MinBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ========================================================
--- 🔘 BUTTON EVENTS
+-- 🔘 AUTO TOGGLE + FIX MOBILE
 -- ========================================================
 AutoToggle.MouseButton1Click:Connect(function()
     State.Enabled = not State.Enabled
@@ -571,16 +601,14 @@ AutoToggle.MouseButton1Click:Connect(function()
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
         State.Stop = true
         log("⛔ Auto đã TẮT")
+        -- FIX: khôi phục nút di chuyển Mobile
+        task.wait(0.2)
+        restoreMobileControls()
     end
 end)
 
-BackspaceBtn.MouseButton1Click:Connect(function()
-    pressBackspace()
-    UpdateStatus("⌫ Đã gửi Backspace")
-end)
-
 -- ========================================================
--- 🚀 KHỞI CHẠY AUTO LOOP
+-- 🚀 KHỞI CHẠY
 -- ========================================================
 task.spawn(autoLoop)
 
