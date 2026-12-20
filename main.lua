@@ -1,10 +1,10 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v18 (Auto-Rejoin sau Teleport)
+    🔥 NGPHU HUB - RUBIK v19 (Server Hop 1 lần duy nhất)
     ========================================================
-    - Lưu trạng thái vào file để script tự kích hoạt lại
-      sau khi chuyển server (teleport)
-    - Server Hop chuẩn (API công khai)
+    - Server Hop chỉ dùng được 1 lần (lưu vào file state)
+    - Sau khi hop xong -> khóa vĩnh viễn, có nút mở khóa
+    - Tự động kích hoạt lại AUTO sau teleport
     - Timer chỉ giải khi TĂNG từ 0
     - Xanh/Đỏ -> Backspace
     - Anti-Ban, Stay Server, Hotkey F9
@@ -26,11 +26,10 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 local TARGET_PLACE_ID = 104488514364885
 
 -- ========================================================
--- 💾 LƯU TRẠNG THÁI ĐỂ TỰ KÍCH HOẠT LẠI SAU TELEPORT
+-- 💾 LƯU STATE
 -- ========================================================
 local SAVE_FILE = "ngphu_hub_rubik_state.json"
 
--- Đọc state đã lưu (nếu có)
 local function loadState()
     local default = {
         Enabled = false,
@@ -39,6 +38,7 @@ local function loadState()
         AutoJoinPopulated = false,
         AntiBan = true,
         PCModeLocked = false,
+        HopUsed = false,   -- 🆕 cờ 1 lần hop
     }
     local ok, data = pcall(function()
         if readfile and isfile and isfile(SAVE_FILE) then
@@ -54,7 +54,6 @@ local function loadState()
     return default
 end
 
--- Lưu state ra file
 local function saveState(state)
     pcall(function()
         if writefile then
@@ -63,16 +62,6 @@ local function saveState(state)
     end)
 end
 
--- Xóa state đã lưu (khi tắt hẳn auto)
-local function clearState()
-    pcall(function()
-        if delfile and isfile and isfile(SAVE_FILE) then
-            delfile(SAVE_FILE)
-        end
-    end)
-end
-
--- Đọc state khi script khởi động
 local SavedState = loadState()
 
 -- ========================================================
@@ -100,9 +89,10 @@ local State = {
 
     AutoJoinPopulated = SavedState.AutoJoinPopulated or false,
     Joining = false, LastJoinAttempt = 0, JoinCooldown = 25,
+
+    HopUsed = SavedState.HopUsed or false,   -- 🆕 1 lần duy nhất
 }
 
--- Cập nhật state lưu mỗi khi thay đổi
 local function persistState()
     saveState({
         Enabled = State.Enabled,
@@ -111,6 +101,7 @@ local function persistState()
         AutoJoinPopulated = State.AutoJoinPopulated,
         AntiBan = State.AntiBan,
         PCModeLocked = State.PCModeLocked,
+        HopUsed = State.HopUsed,
     })
 end
 
@@ -197,7 +188,7 @@ QuickStroke.Thickness = 2
 
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 540)
+Menu.Size = UDim2.new(0, 280, 0, 580)
 Menu.Position = UDim2.new(0, 16, 0, 290)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -351,7 +342,7 @@ local JoinNowBtn = Instance.new("TextButton")
 JoinNowBtn.Size = UDim2.new(1, -24, 0, 34)
 JoinNowBtn.Position = UDim2.new(0, 12, 0, 360)
 JoinNowBtn.BackgroundColor3 = Color3.fromRGB(255, 140, 0)
-JoinNowBtn.Text = "🚀 Server Hop - Vào server đông"
+JoinNowBtn.Text = "🚀 Server Hop (1 lần)"
 JoinNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 JoinNowBtn.TextSize = 12
 JoinNowBtn.Font = Enum.Font.GothamBold
@@ -359,11 +350,24 @@ JoinNowBtn.AutoButtonColor = false
 JoinNowBtn.Parent = Menu
 Instance.new("UICorner", JoinNowBtn).CornerRadius = UDim.new(0, 8)
 
+-- Nút mở khóa Server Hop
+local UnlockHopBtn = Instance.new("TextButton")
+UnlockHopBtn.Size = UDim2.new(1, -24, 0, 34)
+UnlockHopBtn.Position = UDim2.new(0, 12, 0, 400)
+UnlockHopBtn.BackgroundColor3 = Color3.fromRGB(120, 45, 45)
+UnlockHopBtn.Text = "🔒 Server Hop đã khóa (bấm để mở khóa)"
+UnlockHopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+UnlockHopBtn.TextSize = 12
+UnlockHopBtn.Font = Enum.Font.GothamBold
+UnlockHopBtn.AutoButtonColor = false
+UnlockHopBtn.Parent = Menu
+Instance.new("UICorner", UnlockHopBtn).CornerRadius = UDim.new(0, 8)
+
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 110)
-Hint.Position = UDim2.new(0, 12, 0, 410)
+Hint.Size = UDim2.new(1, -24, 0, 120)
+Hint.Position = UDim2.new(0, 12, 0, 440)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💾 Script lưu trạng thái vào file, khi teleport\nsang server mới sẽ tự bật lại AUTO.\n⏳ Timer đếm ngược 5->0: không giải.\n🔄 Server Hop: dùng API Roblox chuẩn."
+Hint.Text = "💡 Server Hop chỉ dùng 1 lần duy nhất.\nSau khi hop xong -> tự khóa, không hop thêm.\nBấm nút đỏ trên để mở khóa nếu muốn hop lại.\nAUTO tự bật lại sau khi teleport."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -371,6 +375,20 @@ Hint.TextWrapped = true
 Hint.TextXAlignment = Enum.TextXAlignment.Left
 Hint.TextYAlignment = Enum.TextYAlignment.Top
 Hint.Parent = Menu
+
+-- Cập nhật trạng thái nút UnlockHopBtn
+local function updateHopButtons()
+    if State.HopUsed then
+        JoinNowBtn.Text = "🚀 Server Hop (Đã dùng)"
+        JoinNowBtn.BackgroundColor3 = Color3.fromRGB(80, 60, 60)
+        UnlockHopBtn.Visible = true
+    else
+        JoinNowBtn.Text = "🚀 Server Hop (1 lần)"
+        JoinNowBtn.BackgroundColor3 = Color3.fromRGB(255, 140, 0)
+        UnlockHopBtn.Visible = false
+    end
+end
+updateHopButtons()
 
 -- ========================================================
 -- 🎚️ SLIDER
@@ -491,7 +509,7 @@ local function toggleAuto()
         State.TimerStartedCountUp = false
         State.TimerZeroSeen = false
         State.TimerPhase = "unknown"
-        log("✅ Auto đã BẬT (sẽ tự bật lại sau teleport)", true)
+        log("✅ Auto đã BẬT", true)
     else
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
@@ -503,7 +521,7 @@ local function toggleAuto()
     persistState()
 end
 
--- Nếu state đã lưu Enabled = true khi load -> hiện nút QuickBtn ON
+-- Hiển thị trạng thái nút Auto từ state đã lưu
 if State.Enabled then
     AutoToggle.Text = "▶ AUTO: BẬT (Đang chạy)"
     AutoToggle.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
@@ -575,7 +593,7 @@ AntiBanBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ========================================================
--- 🔒 STAY SERVER + SERVER HOP
+-- 🔒 STAY SERVER + SERVER HOP (1 LẦN)
 -- ========================================================
 local OriginalTeleport = {}
 pcall(function()
@@ -663,11 +681,19 @@ local function findMostPopulatedServer()
 end
 
 local function hopToServer(targetId, targetPlayers, targetMax)
+    -- 🆕 CHẶN NẾU ĐÃ HOP 1 LẦN
+    if State.HopUsed then
+        UpdateStatus("🔒 Server Hop đã bị khóa (1 lần duy nhất)!")
+        log("🔒 Server Hop đã bị khóa sau lần hop đầu tiên.", true)
+        return
+    end
+
     if State.Joining then return end
     State.Joining = true
     UpdateStatus(string.format("🔄 Hop tới %s...", tostring(targetId)))
 
-    -- LƯU STATE TRƯỚC KHI TELEPORT
+    -- Đánh dấu đã dùng trước khi teleport để chắc chắn không hop lần 2
+    State.HopUsed = true
     persistState()
 
     doRestoreTeleport()
@@ -682,15 +708,26 @@ local function hopToServer(targetId, targetPlayers, targetMax)
     if not ok then log("❌ Lỗi teleport: " .. tostring(err), true) end
 
     task.wait(4)
-    if State.StayServer then
-        State.LockedPlaceId = game.PlaceId
-        State.LockedJobId = game.JobId
-        blockTeleport()
-    end
+    -- Bật lại Stay Server
+    State.StayServer = true
+    State.ServerLocked = false
+    State.LockedPlaceId = game.PlaceId
+    State.LockedJobId = game.JobId
+    blockTeleport()
+    persistState()
+
+    updateHopButtons()
     State.Joining = false
 end
 
 local function hopToPopulated()
+    -- 🆕 CHẶN NẾU ĐÃ HOP 1 LẦN
+    if State.HopUsed then
+        UpdateStatus("🔒 Server Hop đã bị khóa (1 lần)!")
+        log("🔒 Server Hop đã bị khóa sau lần hop đầu tiên.", true)
+        return
+    end
+
     if State.Joining then return end
     if tick() - State.LastJoinAttempt < State.JoinCooldown then
         UpdateStatus("⏳ Chờ cooldown Server Hop...")
@@ -722,6 +759,10 @@ StayServerBtn.MouseButton1Click:Connect(function()
 end)
 
 AutoJoinBtn.MouseButton1Click:Connect(function()
+    if State.HopUsed then
+        UpdateStatus("🔒 Server Hop đã bị khóa (1 lần)!")
+        return
+    end
     State.AutoJoinPopulated = not State.AutoJoinPopulated
     if State.AutoJoinPopulated then
         AutoJoinBtn.Text = "🔄 AUTO JOIN ĐÔNG: BẬT"
@@ -734,6 +775,16 @@ AutoJoinBtn.MouseButton1Click:Connect(function()
 end)
 
 JoinNowBtn.MouseButton1Click:Connect(hopToPopulated)
+
+-- Nút mở khóa Server Hop
+UnlockHopBtn.MouseButton1Click:Connect(function()
+    State.HopUsed = false
+    State.LastJoinAttempt = 0
+    persistState()
+    updateHopButtons()
+    UpdateStatus("🔓 Đã mở khóa Server Hop (còn 1 lần)!")
+    log("🔓 Server Hop đã được mở khóa.", true)
+end)
 
 -- ========================================================
 -- 🚀 SOLVE LOGIC
@@ -987,9 +1038,9 @@ pcall(function()
     if State.StayServer then blockTeleport() end
 end)
 
--- Nếu Auto Join bật -> tự hop sau 3s
+-- Nếu Auto Join bật và chưa hop lần nào -> hop sau 3s
 pcall(function()
-    if State.AutoJoinPopulated then
+    if State.AutoJoinPopulated and not State.HopUsed then
         task.spawn(function()
             task.wait(3)
             hopToPopulated()
@@ -1001,4 +1052,4 @@ pcall(function()
     task.spawn(autoLoop)
 end)
 
-log("✅ NGPHU HUB - Rubik v18 đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v19 đã load! Bấm 🔥 để mở menu.")
