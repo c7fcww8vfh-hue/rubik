@@ -1,12 +1,14 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v11
+    🔥 NGPHU HUB - RUBIK v13
     ========================================================
-    - Quét thời gian đếm ngược 5 -> 0
-    - Chỉ giải khi thời gian BẮT ĐẦU CHẠY LÊN
-    - Hotkey F9 (PC) / Nút nổi (Mobile) bật tắt AUTO nhanh
-    - Quét ô XANH (đúng) / ĐỎ (sai) -> tự Backspace
-    - Anti-Ban + Stay Server + chuyển Mobile
+    - Quét timer 5->0 rồi chạy lên -> tự giải
+    - Quét XANH/ĐỎ -> Backspace khi sai
+    - Hotkey ON/OFF (F9) - chỉ bật tắt auto
+    - Nút 🔥 mở menu - không bật auto
+    - 🛡️ Anti-Ban (jitter + notify cooldown)
+    - 🔒 Stay Server: chặn TeleportService
+    - 🆕 🔄 Auto Join Server Đông
     ========================================================
 ]]
 
@@ -17,6 +19,7 @@ local CoreGui = game:GetService("CoreGui")
 local GuiService = game:GetService("GuiService")
 local TeleportService = game:GetService("TeleportService")
 local StarterGui = game:GetService("StarterGui")
+local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -46,11 +49,16 @@ local State = {
 
     BackspaceCooldown = 0,
 
-    -- Timer tracking
     LastTimerValue = nil,
-    TimerCountingDown = false,  -- đang đếm ngược 5 -> 0
-    TimerStartedCountUp = false, -- đã bắt đầu chạy lên (đã qua 0)
+    TimerCountingDown = false,
+    TimerStartedCountUp = false,
     LastTimerChangeAt = 0,
+
+    -- 🆕 Auto Join
+    AutoJoinPopulated = false,
+    JoiningServer = false,
+    LastJoinAttempt = 0,
+    JoinCooldown = 30, -- giây
 }
 
 local KEY_MAP = {}
@@ -118,7 +126,7 @@ local function pressBackspace()
 end
 
 -- ========================================================
--- 🔒 CHẾ ĐỘ PC / MOBILE
+-- 🔒 PC / MOBILE
 -- ========================================================
 local function lockPCMode()
     if State.PCModeLocked then return end
@@ -174,9 +182,96 @@ local function checkServerIntegrity()
 end
 
 -- ========================================================
--- 🔎 QUÉT THỜI GIAN ĐẾM NGƯỢC / CHẠY LÊN
+-- 🆕 AUTO JOIN SERVER ĐÔNG
 -- ========================================================
--- Trả về giá trị timer (số thực) đang hiển thị, hoặc nil
+-- Thử lấy danh sách server qua nhiều cách
+local function getServerList()
+    local servers = {}
+
+    -- Cách 1: GetSortedDataFromQueryName (Roblox API nội bộ)
+    pcall(function()
+        local query = {}
+        local ok, result = pcall(function()
+            return TeleportService:GetSortedDataFromQueryName("")
+        end)
+        if ok and result then
+            -- result có thể là chuỗi JSON hoặc bảng
+            if type(result) == "string" then
+                local data = HttpService:JSONDecode(result)
+                if data and data.Data then
+                    for _, s in ipairs(data.Data) do
+                        table.insert(servers, {
+                            id = s.Id,
+                            playing = s.Playing or 0,
+                            maxPlayers = s.MaxPlayers or 0,
+                            capacity = s.Capacity or 0,
+                        })
+                    end
+                end
+            end
+        end
+    end)
+
+    return servers
+end
+
+-- Tìm server đông nhất (khác server hiện tại)
+local function findMostPopulatedServer()
+    local servers = getServerList()
+    local best = nil
+    local currentJob = game.JobId
+
+    for _, s in ipairs(servers) do
+        if s.id ~= currentJob and (s.playing or 0) > 0 then
+            if not best or (s.playing or 0) > (best.playing or 0) then
+                best = s
+            end
+        end
+    end
+
+    return best
+end
+
+-- Thử vào server đông nhất
+local function joinPopulatedServer()
+    if State.JoiningServer then return end
+    if tick() - State.LastJoinAttempt < State.JoinCooldown then return end
+    State.JoiningServer = true
+    State.LastJoinAttempt = tick()
+
+    log("🔄 Đang tìm server đông nhất...", true)
+
+    local best = findMostPopulatedServer()
+    if not best then
+        log("⚠️ Không tìm được server nào (game có thể chặn API).", true)
+        State.JoiningServer = false
+        return
+    end
+
+    log(string.format("▶️ Chọn server: %d/%d người", best.playing, best.maxPlayers), true)
+
+    -- Tạm tắt chặn Teleport để cho phép vào
+    local wasBlocked = State.StayServer
+    State.StayServer = false
+    State.ServerLocked = false
+
+    -- Gọi Teleport tới server đã chọn
+    local ok, err = pcall(function()
+        TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+    end)
+
+    if not ok then
+        log("❌ Lỗi khi vào server: " .. tostring(err), true)
+        -- Khôi phục
+        State.StayServer = wasBlocked
+    end
+
+    State.JoiningServer = false
+end
+
+-- ========================================================
+-- 🔎 TIMER
+-- ========================================================
 local function scanTimer()
     local best = nil
     local function scan(parent)
@@ -191,9 +286,7 @@ local function scanTimer()
                         if v and v >= 0 and v < 60 then
                             local ap = obj.AbsolutePosition
                             if ap.X < 600 then
-                                if not best or v < best then
-                                    best = v
-                                end
+                                if not best or v < best then best = v end
                             end
                         end
                     end
@@ -206,16 +299,14 @@ local function scanTimer()
     return best
 end
 
--- Cập nhật trạng thái timer, trả về true nếu "đã bắt đầu chạy lên"
 local function updateTimerState()
     local v = scanTimer()
-    if not v then return false end
+    if not v then return State.TimerStartedCountUp end
 
     local prev = State.LastTimerValue
     State.LastTimerValue = v
 
     if prev == nil then
-        -- Lần đầu thấy timer
         if v <= 5 then
             State.TimerCountingDown = true
             State.TimerStartedCountUp = false
@@ -224,64 +315,50 @@ local function updateTimerState()
     end
 
     if v > prev then
-        -- Timer tăng lên => đã qua giai đoạn đếm ngược, bắt đầu chạy
         State.TimerStartedCountUp = true
         State.TimerCountingDown = false
         State.LastTimerChangeAt = tick()
     elseif v < prev then
-        -- Timer giảm => đang đếm ngược
         State.TimerCountingDown = true
     end
-
     return State.TimerStartedCountUp
 end
 
 -- ========================================================
--- 🔎 QUÉT MÀU XANH/ĐỎ (STEP)
+-- 🔎 MÀU XANH/ĐỎ
 -- ========================================================
 local function isRedish(c)
     return c.R > 0.6 and c.G < 0.4 and c.B < 0.4
 end
-
 local function isGreenish(c)
     return c.G > 0.55 and c.R < 0.55
 end
 
 local function scanStepColors()
-    local hasRed = false
-    local hasGreen = false
-
+    local hasRed, hasGreen = false, false
     local function checkColor(color)
         if not color then return end
         if isRedish(color) then hasRed = true end
         if isGreenish(color) then hasGreen = true end
     end
-
     local function scan(parent)
         if not parent then return end
         for _, obj in ipairs(parent:GetDescendants()) do
             if obj.Visible and (obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("Frame")) then
                 if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-                    if obj.BackgroundTransparency < 0.8 then
-                        checkColor(obj.BackgroundColor3)
-                    end
+                    if obj.BackgroundTransparency < 0.8 then checkColor(obj.BackgroundColor3) end
                     checkColor(obj.TextColor3)
                 elseif obj:IsA("Frame") then
-                    if obj.BackgroundTransparency < 0.8 then
-                        checkColor(obj.BackgroundColor3)
-                    end
+                    if obj.BackgroundTransparency < 0.8 then checkColor(obj.BackgroundColor3) end
                 end
             end
         end
     end
-
     pcall(function() scan(PlayerGui) end)
     pcall(function() scan(CoreGui) end)
-
     return hasRed, hasGreen
 end
 
--- Quét SAI CHÌA KHÓA qua chữ
 local function scanWrongText()
     local wrong = false
     local function scan(parent)
@@ -289,12 +366,10 @@ local function scanWrongText()
         for _, obj in ipairs(parent:GetDescendants()) do
             if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
                 local t = obj.Text
-                if t then
-                    if t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")
-                    or t:find("Quá nhiều phím sai") or t:find("Hoàn tác") then
-                        wrong = true
-                        return
-                    end
+                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")
+                        or t:find("Quá nhiều phím sai") or t:find("Hoàn tác")) then
+                    wrong = true
+                    return
                 end
             end
         end
@@ -305,7 +380,7 @@ local function scanWrongText()
 end
 
 -- ========================================================
--- 🔎 QUÉT CHUỖI PHÍM
+-- 🔎 CHUỖI PHÍM
 -- ========================================================
 local function scanTargetSequence()
     local found = {}
@@ -326,19 +401,17 @@ local function scanTargetSequence()
     end
     pcall(function() scan(PlayerGui) end)
     pcall(function() scan(CoreGui) end)
-
     table.sort(found, function(a, b)
         if math.abs(a.y - b.y) < 20 then return a.x < b.x end
         return a.y < b.y
     end)
-
     local seq = {}
     for _, item in ipairs(found) do table.insert(seq, item.text) end
     return seq
 end
 
 -- ========================================================
--- 🚀 AUTO SOLVE
+-- 🚀 SOLVE
 -- ========================================================
 local function doSolve(sequence)
     if State.Solving then return end
@@ -356,11 +429,10 @@ local function doSolve(sequence)
         if not State.Enabled then break end
         if not checkServerIntegrity() then break end
 
-        -- Kiểm tra đỏ trước khi bấm
         local hasRed = scanStepColors()
         if hasRed then
             pressBackspace()
-            UpdateStatus("⚠️ Phát hiện ĐỎ -> Backspace")
+            UpdateStatus("⚠️ Đỏ -> Backspace")
             State.BackspaceCooldown = tick() + 0.6
             task.wait(0.6)
         end
@@ -374,7 +446,7 @@ local function doSolve(sequence)
 
     State.Solving = false
     State.LastSolveAt = tick()
-    log("✅ Hoàn tất chuỗi!", true)
+    log("✅ Xong chuỗi!", true)
 end
 
 local function autoLoop()
@@ -385,13 +457,10 @@ local function autoLoop()
             else
                 if not State.PCModeLocked then lockPCMode() end
 
-                -- Cập nhật timer
                 local startedUp = updateTimerState()
-
                 local hasRed, hasGreen = scanStepColors()
                 local wrongText = scanWrongText()
 
-                -- Backspace nếu sai
                 if (hasRed or wrongText) and tick() > State.BackspaceCooldown then
                     pressBackspace()
                     State.BackspaceCooldown = tick() + 0.6
@@ -399,12 +468,11 @@ local function autoLoop()
                     task.wait(0.3)
                 end
 
-                -- Quét chuỗi phím
                 local sequence = scanTargetSequence()
                 local seqStr = table.concat(sequence, "")
 
-                -- Chỉ giải khi: timer đã bắt đầu chạy LÊN + có chuỗi + không có đỏ
-                if startedUp and #sequence > 0 and not State.Solving and not State.Running and not hasRed and not wrongText then
+                if startedUp and #sequence > 0 and not State.Solving and not State.Running
+                   and not hasRed and not wrongText then
                     local isNew = (seqStr ~= State.LastSequence)
                     local cooledDown = (tick() - State.LastSolveAt) > 3
                     if isNew or cooledDown then
@@ -415,15 +483,14 @@ local function autoLoop()
                     end
                 end
 
-                -- Status
                 if not startedUp then
                     if State.LastTimerValue then
-                        UpdateStatus(string.format("⏳ Chờ đồng hồ chạy lên... (%.2fs)", State.LastTimerValue))
+                        UpdateStatus(string.format("⏳ Chờ đồng hồ chạy... (%.2fs)", State.LastTimerValue))
                     else
                         UpdateStatus("🔍 Đang tìm đồng hồ...")
                     end
                 else
-                    UpdateStatus(string.format("▶️ Đồng hồ chạy (%.2fs) - %d phím", 
+                    UpdateStatus(string.format("▶️ Timer %.2fs - %d phím",
                         State.LastTimerValue or 0, #sequence))
                 end
             end
@@ -436,7 +503,7 @@ local function autoLoop()
 end
 
 -- ========================================================
--- 🎨 UI: NGHU HUB - RUBIK
+-- 🎨 UI
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -451,7 +518,6 @@ ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = CoreGui
 
--- Nút mở menu 🔥
 local OpenBtn = Instance.new("TextButton")
 OpenBtn.Name = "OpenBtn"
 OpenBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -464,13 +530,11 @@ OpenBtn.Font = Enum.Font.GothamBold
 OpenBtn.AutoButtonColor = false
 OpenBtn.Parent = ScreenGui
 Instance.new("UICorner", OpenBtn).CornerRadius = UDim.new(1, 0)
-
 local OpenStroke = Instance.new("UIStroke", OpenBtn)
 OpenStroke.Color = Color3.fromRGB(255, 50, 50)
 OpenStroke.Thickness = 2
 OpenStroke.Transparency = 0.2
 
--- Nút Pop-up bật tắt AUTO nhanh (dưới nút 🔥)
 local QuickBtn = Instance.new("TextButton")
 QuickBtn.Name = "QuickBtn"
 QuickBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -483,15 +547,13 @@ QuickBtn.Font = Enum.Font.GothamBold
 QuickBtn.AutoButtonColor = false
 QuickBtn.Parent = ScreenGui
 Instance.new("UICorner", QuickBtn).CornerRadius = UDim.new(1, 0)
-
 local QuickStroke = Instance.new("UIStroke", QuickBtn)
 QuickStroke.Color = Color3.fromRGB(120, 120, 130)
 QuickStroke.Thickness = 2
 
--- Menu chính
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 480)
+Menu.Size = UDim2.new(0, 280, 0, 520)
 Menu.Position = UDim2.new(0, 16, 0, 290)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -499,7 +561,6 @@ Menu.Visible = false
 Menu.Active = true
 Menu.Parent = ScreenGui
 Instance.new("UICorner", Menu).CornerRadius = UDim.new(0, 12)
-
 local MenuStroke = Instance.new("UIStroke", Menu)
 MenuStroke.Color = Color3.fromRGB(255, 45, 45)
 MenuStroke.Thickness = 1.5
@@ -635,11 +696,37 @@ StayServerBtn.AutoButtonColor = false
 StayServerBtn.Parent = Menu
 Instance.new("UICorner", StayServerBtn).CornerRadius = UDim.new(0, 8)
 
+-- Nút Auto Join Server Đông
+local AutoJoinBtn = Instance.new("TextButton")
+AutoJoinBtn.Size = UDim2.new(1, -24, 0, 34)
+AutoJoinBtn.Position = UDim2.new(0, 12, 0, 320)
+AutoJoinBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+AutoJoinBtn.Text = "🔄 AUTO JOIN ĐÔNG: TẮT"
+AutoJoinBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoJoinBtn.TextSize = 12
+AutoJoinBtn.Font = Enum.Font.GothamBold
+AutoJoinBtn.AutoButtonColor = false
+AutoJoinBtn.Parent = Menu
+Instance.new("UICorner", AutoJoinBtn).CornerRadius = UDim.new(0, 8)
+
+-- Nút Join ngay
+local JoinNowBtn = Instance.new("TextButton")
+JoinNowBtn.Size = UDim2.new(1, -24, 0, 34)
+JoinNowBtn.Position = UDim2.new(0, 12, 0, 360)
+JoinNowBtn.BackgroundColor3 = Color3.fromRGB(255, 140, 0)
+JoinNowBtn.Text = "🚀 Vào server đông nhất NGAY"
+JoinNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+JoinNowBtn.TextSize = 12
+JoinNowBtn.Font = Enum.Font.GothamBold
+JoinNowBtn.AutoButtonColor = false
+JoinNowBtn.Parent = Menu
+Instance.new("UICorner", JoinNowBtn).CornerRadius = UDim.new(0, 8)
+
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 140)
-Hint.Position = UDim2.new(0, 12, 0, 322)
+Hint.Size = UDim2.new(1, -24, 0, 100)
+Hint.Position = UDim2.new(0, 12, 0, 402)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Bật AUTO -> chờ đồng hồ 5->0 rồi chạy lên -> tự giải.\n🟢 XANH đúng / 🔴 ĐỎ -> Backspace.\n📱 Bấm nút Mobile để mở nút di chuyển.\n⌨️ Hotkey F9 hoặc nút OFF/ON cạnh 🔥 để bật tắt nhanh."
+Hint.Text = "💡 Bật AUTO -> chờ timer chạy lên -> giải.\n🟢 XANH đúng / 🔴 ĐỎ -> Backspace.\n🔄 Auto Join: tìm server đông nhất để vào.\n🔥 Menu | ON/OFF bật tắt nhanh (F9)."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -693,9 +780,51 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ========================================================
--- 🖐️ KÉO THẢ MENU & NÚT
+-- 🖐️ KÉO THẢ & CLICK
 -- ========================================================
-local function makeDraggable(handle, target, clickFn)
+local function setupButton(btn, onClick)
+    local startPos, startAbs, moved = nil, nil, false
+
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            startPos = input.Position
+            startAbs = btn.Position
+            moved = false
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if not startPos then return end
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = input.Position - startPos
+            if math.abs(delta.X) > 8 or math.abs(delta.Y) > 8 then moved = true end
+            btn.Position = UDim2.new(
+                startAbs.X.Scale, startAbs.X.Offset + delta.X,
+                startAbs.Y.Scale, startAbs.Y.Offset + delta.Y
+            )
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if not startPos then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            local absPos = btn.AbsolutePosition
+            local absSize = btn.AbsoluteSize
+            local inBtn = input.Position.X >= absPos.X and input.Position.X <= absPos.X + absSize.X
+                      and input.Position.Y >= absPos.Y and input.Position.Y <= absPos.Y + absSize.Y
+
+            if not moved and inBtn and onClick then onClick() end
+            startPos = nil
+            startAbs = nil
+            moved = false
+        end
+    end)
+end
+
+local function setupDragOnly(handle, target)
     local dragging = false
     local startPos, startTargetPos
 
@@ -723,35 +852,14 @@ local function makeDraggable(handle, target, clickFn)
         if input.UserInputType == Enum.UserInputType.MouseButton1
         or input.UserInputType == Enum.UserInputType.Touch then
             dragging = false
-            if clickFn then
-                local moved = math.abs(target.Position.X.Offset - startTargetPos.X.Offset) > 10
-                    or math.abs(target.Position.Y.Offset - startTargetPos.Y.Offset) > 10
-                if not moved then clickFn() end
-            end
         end
     end)
 end
 
-makeDraggable(Header, Menu)
-makeDraggable(OpenBtn, OpenBtn, function()
-    Menu.Visible = not Menu.Visible
-    if Menu.Visible then
-        Menu.Position = UDim2.new(0, OpenBtn.Position.X.Offset + 65,
-            0, OpenBtn.Position.Y.Offset)
-    end
-end)
-makeDraggable(QuickBtn, QuickBtn, function()
-    toggleAuto()
-end)
-
-MinBtn.MouseButton1Click:Connect(function()
-    Menu.Visible = false
-end)
-
 -- ========================================================
--- 🔘 LOGIC TOGGLE AUTO (DÙNG CHUNG CHO NHIỀU NÚT)
+-- 🔘 TOGGLE AUTO
 -- ========================================================
-function toggleAuto()
+local function toggleAuto()
     State.Enabled = not State.Enabled
     if State.Enabled then
         AutoToggle.Text = "▶ AUTO: BẬT (Đang chạy)"
@@ -769,6 +877,27 @@ function toggleAuto()
         log("⛔ Auto đã TẮT", true)
     end
 end
+
+-- ========================================================
+-- 🎨 SETUP NÚT
+-- ========================================================
+setupButton(OpenBtn, function()
+    Menu.Visible = not Menu.Visible
+    if Menu.Visible then
+        Menu.Position = UDim2.new(0, OpenBtn.Position.X.Offset + 65,
+            0, OpenBtn.Position.Y.Offset)
+    end
+end)
+
+setupButton(QuickBtn, function()
+    toggleAuto()
+end)
+
+setupDragOnly(Header, Menu)
+
+MinBtn.MouseButton1Click:Connect(function()
+    Menu.Visible = false
+end)
 
 -- ========================================================
 -- ⌨️ HOTKEY F9
@@ -817,11 +946,36 @@ StayServerBtn.MouseButton1Click:Connect(function()
     end
 end)
 
+AutoJoinBtn.MouseButton1Click:Connect(function()
+    State.AutoJoinPopulated = not State.AutoJoinPopulated
+    if State.AutoJoinPopulated then
+        AutoJoinBtn.Text = "🔄 AUTO JOIN ĐÔNG: BẬT"
+        AutoJoinBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+        log("🔄 Đã bật Auto Join", true)
+    else
+        AutoJoinBtn.Text = "🔄 AUTO JOIN ĐÔNG: TẮT"
+        AutoJoinBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
+        log("🔄 Đã tắt Auto Join", true)
+    end
+end)
+
+JoinNowBtn.MouseButton1Click:Connect(function()
+    joinPopulatedServer()
+end)
+
 -- ========================================================
 -- 🚀 KHỞI CHẠY
 -- ========================================================
 if State.StayServer then blockTeleport() end
 
+-- Nếu bật AutoJoin -> tự chạy tìm server đông khi load
+if State.AutoJoinPopulated then
+    task.spawn(function()
+        task.wait(2)
+        joinPopulatedServer()
+    end)
+end
+
 task.spawn(autoLoop)
 
-log("✅ NGPHU HUB - Rubik v11 đã load! Bấm 🔥 để mở menu, F9 để bật/tắt nhanh.")
+log("✅ NGPHU HUB - Rubik v13 đã load! Bấm 🔥 để mở menu, F9 để bật tắt nhanh.")
