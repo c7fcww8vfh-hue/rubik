@@ -1,9 +1,10 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v17
+    🔥 NGPHU HUB - RUBIK v18 (Auto-Rejoin sau Teleport)
     ========================================================
-    - Server Hop chuẩn (PlaceId 104488514364885)
-    - Dùng API công khai Roblox để lấy server đông
+    - Lưu trạng thái vào file để script tự kích hoạt lại
+      sau khi chuyển server (teleport)
+    - Server Hop chuẩn (API công khai)
     - Timer chỉ giải khi TĂNG từ 0
     - Xanh/Đỏ -> Backspace
     - Anti-Ban, Stay Server, Hotkey F9
@@ -22,19 +23,74 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
--- PlaceId của game Solve The Cube
 local TARGET_PLACE_ID = 104488514364885
+
+-- ========================================================
+-- 💾 LƯU TRẠNG THÁI ĐỂ TỰ KÍCH HOẠT LẠI SAU TELEPORT
+-- ========================================================
+local SAVE_FILE = "ngphu_hub_rubik_state.json"
+
+-- Đọc state đã lưu (nếu có)
+local function loadState()
+    local default = {
+        Enabled = false,
+        TotalTime = 8,
+        StayServer = true,
+        AutoJoinPopulated = false,
+        AntiBan = true,
+        PCModeLocked = false,
+    }
+    local ok, data = pcall(function()
+        if readfile and isfile and isfile(SAVE_FILE) then
+            local content = readfile(SAVE_FILE)
+            local decoded = HttpService:JSONDecode(content)
+            for k, v in pairs(default) do
+                if decoded[k] ~= nil then default[k] = decoded[k] end
+            end
+        end
+        return default
+    end)
+    if ok and data then return data end
+    return default
+end
+
+-- Lưu state ra file
+local function saveState(state)
+    pcall(function()
+        if writefile then
+            writefile(SAVE_FILE, HttpService:JSONEncode(state))
+        end
+    end)
+end
+
+-- Xóa state đã lưu (khi tắt hẳn auto)
+local function clearState()
+    pcall(function()
+        if delfile and isfile and isfile(SAVE_FILE) then
+            delfile(SAVE_FILE)
+        end
+    end)
+end
+
+-- Đọc state khi script khởi động
+local SavedState = loadState()
 
 -- ========================================================
 -- ⚙️ STATE
 -- ========================================================
 local State = {
-    Enabled = false, Running = false, Solving = false,
-    TotalTime = 8, MinTime = 2, MaxTime = 20,
-    LastSequence = "", LastSolveAt = 0, PCModeLocked = false,
+    Enabled = SavedState.Enabled or false,
+    Running = false, Solving = false,
+    TotalTime = SavedState.TotalTime or 8,
+    MinTime = 2, MaxTime = 20,
+    LastSequence = "", LastSolveAt = 0,
+    PCModeLocked = SavedState.PCModeLocked or false,
 
-    AntiBan = true, LastNotify = 0, NotifyCooldown = 3,
-    StayServer = true, ServerLocked = false,
+    AntiBan = SavedState.AntiBan ~= false,
+    LastNotify = 0, NotifyCooldown = 3,
+
+    StayServer = SavedState.StayServer ~= false,
+    ServerLocked = false,
     LockedPlaceId = game.PlaceId, LockedJobId = game.JobId,
 
     BackspaceCooldown = 0,
@@ -42,9 +98,21 @@ local State = {
     LastTimerValue = nil, TimerPhase = "unknown",
     TimerStartedCountUp = false, TimerZeroSeen = false,
 
-    AutoJoinPopulated = false, Joining = false,
-    LastJoinAttempt = 0, JoinCooldown = 25,
+    AutoJoinPopulated = SavedState.AutoJoinPopulated or false,
+    Joining = false, LastJoinAttempt = 0, JoinCooldown = 25,
 }
+
+-- Cập nhật state lưu mỗi khi thay đổi
+local function persistState()
+    saveState({
+        Enabled = State.Enabled,
+        TotalTime = State.TotalTime,
+        StayServer = State.StayServer,
+        AutoJoinPopulated = State.AutoJoinPopulated,
+        AntiBan = State.AntiBan,
+        PCModeLocked = State.PCModeLocked,
+    })
+end
 
 local Status = nil
 local function UpdateStatus(txt)
@@ -76,7 +144,7 @@ local function jitter(base, ratio)
 end
 
 -- ========================================================
--- 🎨 UI (TẠO TRƯỚC)
+-- 🎨 UI
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -94,7 +162,6 @@ if not parentOk or not ScreenGui.Parent then
     pcall(function() ScreenGui.Parent = PlayerGui end)
 end
 
--- Nút 🔥
 local OpenBtn = Instance.new("TextButton")
 OpenBtn.Name = "OpenBtn"
 OpenBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -112,7 +179,6 @@ OpenStroke.Color = Color3.fromRGB(255, 50, 50)
 OpenStroke.Thickness = 2
 OpenStroke.Transparency = 0.2
 
--- Nút ON/OFF
 local QuickBtn = Instance.new("TextButton")
 QuickBtn.Name = "QuickBtn"
 QuickBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -129,10 +195,9 @@ local QuickStroke = Instance.new("UIStroke", QuickBtn)
 QuickStroke.Color = Color3.fromRGB(120, 120, 130)
 QuickStroke.Thickness = 2
 
--- Menu
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 520)
+Menu.Size = UDim2.new(0, 280, 0, 540)
 Menu.Position = UDim2.new(0, 16, 0, 290)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -179,7 +244,7 @@ local AutoToggle = Instance.new("TextButton")
 AutoToggle.Size = UDim2.new(1, -24, 0, 40)
 AutoToggle.Position = UDim2.new(0, 12, 0, 52)
 AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
-AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
+AutoToggle.Text = State.Enabled and "▶ AUTO: BẬT (Đang chạy)" or "⏸ AUTO: TẮT (Bấm để BẬT)"
 AutoToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
 AutoToggle.TextSize = 13
 AutoToggle.Font = Enum.Font.GothamBold
@@ -191,7 +256,7 @@ local TimeLabel = Instance.new("TextLabel")
 TimeLabel.Size = UDim2.new(1, -24, 0, 22)
 TimeLabel.Position = UDim2.new(0, 12, 0, 102)
 TimeLabel.BackgroundTransparency = 1
-TimeLabel.Text = "⏱️ Thời gian giải: 8.0s (2s - 20s)"
+TimeLabel.Text = string.format("⏱️ Thời gian giải: %.1fs (2s - 20s)", State.TotalTime)
 TimeLabel.TextColor3 = Color3.fromRGB(255, 200, 80)
 TimeLabel.TextSize = 12
 TimeLabel.Font = Enum.Font.Gotham
@@ -226,7 +291,7 @@ Status = Instance.new("TextLabel")
 Status.Size = UDim2.new(1, -24, 0, 40)
 Status.Position = UDim2.new(0, 12, 0, 150)
 Status.BackgroundTransparency = 1
-Status.Text = "💤 Auto đang TẮT"
+Status.Text = State.Enabled and "▶ Auto sẽ tự kích hoạt!" or "💤 Auto đang TẮT"
 Status.TextColor3 = Color3.fromRGB(180, 180, 200)
 Status.TextSize = 11
 Status.Font = Enum.Font.Gotham
@@ -295,10 +360,10 @@ JoinNowBtn.Parent = Menu
 Instance.new("UICorner", JoinNowBtn).CornerRadius = UDim.new(0, 8)
 
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 100)
-Hint.Position = UDim2.new(0, 12, 0, 402)
+Hint.Size = UDim2.new(1, -24, 0, 110)
+Hint.Position = UDim2.new(0, 12, 0, 410)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Server Hop dùng API Roblox cho game Solve The Cube.\n⏳ Đếm ngược 5->0: không giải, chỉ giải khi timer TĂNG.\n🔄 Nếu server đông thì vào ngay."
+Hint.Text = "💾 Script lưu trạng thái vào file, khi teleport\nsang server mới sẽ tự bật lại AUTO.\n⏳ Timer đếm ngược 5->0: không giải.\n🔄 Server Hop: dùng API Roblox chuẩn."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -346,6 +411,7 @@ UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
     or input.UserInputType == Enum.UserInputType.Touch then
         draggingSlider = false
+        persistState()
     end
 end)
 
@@ -425,7 +491,7 @@ local function toggleAuto()
         State.TimerStartedCountUp = false
         State.TimerZeroSeen = false
         State.TimerPhase = "unknown"
-        log("✅ Auto đã BẬT", true)
+        log("✅ Auto đã BẬT (sẽ tự bật lại sau teleport)", true)
     else
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
@@ -434,6 +500,16 @@ local function toggleAuto()
         QuickStroke.Color = Color3.fromRGB(120, 120, 130)
         log("⛔ Auto đã TẮT", true)
     end
+    persistState()
+end
+
+-- Nếu state đã lưu Enabled = true khi load -> hiện nút QuickBtn ON
+if State.Enabled then
+    AutoToggle.Text = "▶ AUTO: BẬT (Đang chạy)"
+    AutoToggle.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+    QuickBtn.Text = "ON"
+    QuickBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+    QuickStroke.Color = Color3.fromRGB(0, 255, 130)
 end
 
 setupButton(OpenBtn, function()
@@ -477,6 +553,7 @@ local function unlockToMobile()
     end)
     pcall(function() GuiService:CloseInspectMenu() end)
     log("📱 Đã chuyển lại Mobile", true)
+    persistState()
 end
 
 MobileBtn.MouseButton1Click:Connect(function()
@@ -494,10 +571,11 @@ AntiBanBtn.MouseButton1Click:Connect(function()
         AntiBanBtn.Text = "🛡️ ANTI-BAN: TẮT"
         AntiBanBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
     end
+    persistState()
 end)
 
 -- ========================================================
--- 🔒 STAY SERVER + SERVER HOP (CHUẨN API)
+-- 🔒 STAY SERVER + SERVER HOP
 -- ========================================================
 local OriginalTeleport = {}
 pcall(function()
@@ -542,12 +620,12 @@ local function checkServerIntegrity()
     if not State.StayServer then return true end
     if game.PlaceId ~= State.LockedPlaceId or game.JobId ~= State.LockedJobId then
         State.Enabled = false
+        persistState()
         return false
     end
     return true
 end
 
--- Lấy danh sách server qua API công khai của Roblox
 local function getServerList()
     local servers = {}
     local url = string.format(
@@ -557,10 +635,7 @@ local function getServerList()
     local ok, response = pcall(function()
         return game:HttpGet(url)
     end)
-    if not ok or not response then
-        warn("[NGPHU HUB] Không lấy được danh sách server (HTTP bị chặn?)")
-        return servers
-    end
+    if not ok or not response then return servers end
     local decodeOk, data = pcall(function()
         return HttpService:JSONDecode(response)
     end)
@@ -568,9 +643,7 @@ local function getServerList()
     if data.data then
         for _, s in ipairs(data.data) do
             table.insert(servers, {
-                id = s.id,
-                playing = s.playing or 0,
-                maxPlayers = s.maxPlayers or 0,
+                id = s.id, playing = s.playing or 0, maxPlayers = s.maxPlayers or 0,
             })
         end
     end
@@ -583,9 +656,7 @@ local function findMostPopulatedServer()
     local currentJob = game.JobId
     for _, s in ipairs(servers) do
         if s.id ~= currentJob and s.playing < s.maxPlayers and s.playing > 0 then
-            if not best or s.playing > best.playing then
-                best = s
-            end
+            if not best or s.playing > best.playing then best = s end
         end
     end
     return best
@@ -595,6 +666,9 @@ local function hopToServer(targetId, targetPlayers, targetMax)
     if State.Joining then return end
     State.Joining = true
     UpdateStatus(string.format("🔄 Hop tới %s...", tostring(targetId)))
+
+    -- LƯU STATE TRƯỚC KHI TELEPORT
+    persistState()
 
     doRestoreTeleport()
     State.ServerLocked = false
@@ -626,7 +700,6 @@ local function hopToPopulated()
     local best = findMostPopulatedServer()
     if not best then
         UpdateStatus("⚠️ Không tìm được server đông!")
-        log("Không tìm được server đông (API trả rỗng hoặc bị chặn).", true)
         return
     end
     hopToServer(best.id, best.playing, best.maxPlayers)
@@ -645,6 +718,7 @@ StayServerBtn.MouseButton1Click:Connect(function()
         doRestoreTeleport()
         State.ServerLocked = false
     end
+    persistState()
 end)
 
 AutoJoinBtn.MouseButton1Click:Connect(function()
@@ -656,6 +730,7 @@ AutoJoinBtn.MouseButton1Click:Connect(function()
         AutoJoinBtn.Text = "🔄 AUTO JOIN ĐÔNG: TẮT"
         AutoJoinBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
     end
+    persistState()
 end)
 
 JoinNowBtn.MouseButton1Click:Connect(hopToPopulated)
@@ -736,11 +811,6 @@ local function updateTimerState()
         if v <= 0.05 then State.TimerZeroSeen = true end
         return false
     elseif diff > 0.01 then
-        if State.TimerZeroSeen or prev <= 0.5 or State.TimerPhase == "countdown" then
-            State.TimerPhase = "counting_up"
-            State.TimerStartedCountUp = true
-            return true
-        end
         State.TimerPhase = "counting_up"
         State.TimerStartedCountUp = true
         return true
@@ -917,6 +987,7 @@ pcall(function()
     if State.StayServer then blockTeleport() end
 end)
 
+-- Nếu Auto Join bật -> tự hop sau 3s
 pcall(function()
     if State.AutoJoinPopulated then
         task.spawn(function()
@@ -930,4 +1001,4 @@ pcall(function()
     task.spawn(autoLoop)
 end)
 
-log("✅ NGPHU HUB - Rubik v17 đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v18 đã load! Bấm 🔥 để mở menu.")
