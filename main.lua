@@ -1,11 +1,12 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v16 (Fix Script Not Starting)
+    🔥 NGPHU HUB - RUBIK v17
     ========================================================
-    - UI dựng trước, logic sau
-    - Không crash khi chưa có biến UI
+    - Server Hop chuẩn (PlaceId 104488514364885)
+    - Dùng API công khai Roblox để lấy server đông
     - Timer chỉ giải khi TĂNG từ 0
-    - Server Hop khôi phục Teleport gốc
+    - Xanh/Đỏ -> Backspace
+    - Anti-Ban, Stay Server, Hotkey F9
     ========================================================
 ]]
 
@@ -20,6 +21,9 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+-- PlaceId của game Solve The Cube
+local TARGET_PLACE_ID = 104488514364885
 
 -- ========================================================
 -- ⚙️ STATE
@@ -72,7 +76,7 @@ local function jitter(base, ratio)
 end
 
 -- ========================================================
--- 🎨 UI - PHẢI TẠO TRƯỚC KHI LOGIC CHẠY
+-- 🎨 UI (TẠO TRƯỚC)
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -85,13 +89,12 @@ local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "NGPHU_HUB_Rubik"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
--- Thử CoreGui, fallback PlayerGui
 local parentOk = pcall(function() ScreenGui.Parent = CoreGui end)
 if not parentOk or not ScreenGui.Parent then
     pcall(function() ScreenGui.Parent = PlayerGui end)
 end
 
--- Nút 🔥 mở menu
+-- Nút 🔥
 local OpenBtn = Instance.new("TextButton")
 OpenBtn.Name = "OpenBtn"
 OpenBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -295,7 +298,7 @@ local Hint = Instance.new("TextLabel")
 Hint.Size = UDim2.new(1, -24, 0, 100)
 Hint.Position = UDim2.new(0, 12, 0, 402)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Chỉ giải khi timer TĂNG từ 0.\n⏳ Đếm ngược 5->0: không giải.\n🔄 Server Hop: khôi phục Teleport rồi hop."
+Hint.Text = "💡 Server Hop dùng API Roblox cho game Solve The Cube.\n⏳ Đếm ngược 5->0: không giải, chỉ giải khi timer TĂNG.\n🔄 Nếu server đông thì vào ngay."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -305,7 +308,7 @@ Hint.TextYAlignment = Enum.TextYAlignment.Top
 Hint.Parent = Menu
 
 -- ========================================================
--- 🎚️ SLIDER LOGIC
+-- 🎚️ SLIDER
 -- ========================================================
 local draggingSlider = false
 local function updateTimeFromRatio(ratio)
@@ -321,8 +324,7 @@ updateTimeFromRatio((State.TotalTime - State.MinTime) / (State.MaxTime - State.M
 local function handleSlider(input)
     local bgPos = SliderBg.AbsolutePosition.X
     local bgW = SliderBg.AbsoluteSize.X
-    local ratio = (input.Position.X - bgPos) / bgW
-    updateTimeFromRatio(ratio)
+    updateTimeFromRatio((input.Position.X - bgPos) / bgW)
 end
 
 SliderBg.InputBegan:Connect(function(input)
@@ -348,7 +350,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ========================================================
--- 🧰 HÀM KÉO THẢ & CLICK (SAU KHI CÓ UI)
+-- 🧰 KÉO THẢ & CLICK
 -- ========================================================
 local function setupButton(btn, onClick)
     local startPos, startAbs, moved = nil, nil, false
@@ -495,7 +497,7 @@ AntiBanBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ========================================================
--- 🔒 STAY SERVER + SERVER HOP
+-- 🔒 STAY SERVER + SERVER HOP (CHUẨN API)
 -- ========================================================
 local OriginalTeleport = {}
 pcall(function()
@@ -545,29 +547,33 @@ local function checkServerIntegrity()
     return true
 end
 
+-- Lấy danh sách server qua API công khai của Roblox
 local function getServerList()
     local servers = {}
-    pcall(function()
-        local ok, result = pcall(function()
-            return TeleportService:GetSortedDataFromQueryName("")
-        end)
-        if ok and result then
-            local data = nil
-            if type(result) == "string" then
-                local ok2, d = pcall(function() return HttpService:JSONDecode(result) end)
-                if ok2 then data = d end
-            elseif type(result) == "table" then
-                data = result
-            end
-            if data and data.Data then
-                for _, s in ipairs(data.Data) do
-                    table.insert(servers, {
-                        id = s.Id, playing = s.Playing or 0, maxPlayers = s.MaxPlayers or 0,
-                    })
-                end
-            end
-        end
+    local url = string.format(
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&limit=100",
+        TARGET_PLACE_ID
+    )
+    local ok, response = pcall(function()
+        return game:HttpGet(url)
     end)
+    if not ok or not response then
+        warn("[NGPHU HUB] Không lấy được danh sách server (HTTP bị chặn?)")
+        return servers
+    end
+    local decodeOk, data = pcall(function()
+        return HttpService:JSONDecode(response)
+    end)
+    if not decodeOk or not data then return servers end
+    if data.data then
+        for _, s in ipairs(data.data) do
+            table.insert(servers, {
+                id = s.id,
+                playing = s.playing or 0,
+                maxPlayers = s.maxPlayers or 0,
+            })
+        end
+    end
     return servers
 end
 
@@ -576,8 +582,10 @@ local function findMostPopulatedServer()
     local best = nil
     local currentJob = game.JobId
     for _, s in ipairs(servers) do
-        if s.id ~= currentJob and (s.playing or 0) > 0 then
-            if not best or (s.playing or 0) > (best.playing or 0) then best = s end
+        if s.id ~= currentJob and s.playing < s.maxPlayers and s.playing > 0 then
+            if not best or s.playing > best.playing then
+                best = s
+            end
         end
     end
     return best
@@ -594,8 +602,8 @@ local function hopToServer(targetId, targetPlayers, targetMax)
 
     local ok, err = pcall(function()
         local fn = OriginalTeleport.TeleportToPlaceInstance
-        if fn then fn(TeleportService, game.PlaceId, targetId, LocalPlayer)
-        else TeleportService:TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer) end
+        if fn then fn(TeleportService, TARGET_PLACE_ID, targetId, LocalPlayer)
+        else TeleportService:TeleportToPlaceInstance(TARGET_PLACE_ID, targetId, LocalPlayer) end
     end)
     if not ok then log("❌ Lỗi teleport: " .. tostring(err), true) end
 
@@ -610,11 +618,15 @@ end
 
 local function hopToPopulated()
     if State.Joining then return end
-    if tick() - State.LastJoinAttempt < State.JoinCooldown then return end
+    if tick() - State.LastJoinAttempt < State.JoinCooldown then
+        UpdateStatus("⏳ Chờ cooldown Server Hop...")
+        return
+    end
     State.LastJoinAttempt = tick()
     local best = findMostPopulatedServer()
     if not best then
         UpdateStatus("⚠️ Không tìm được server đông!")
+        log("Không tìm được server đông (API trả rỗng hoặc bị chặn).", true)
         return
     end
     hopToServer(best.id, best.playing, best.maxPlayers)
@@ -906,7 +918,16 @@ pcall(function()
 end)
 
 pcall(function()
+    if State.AutoJoinPopulated then
+        task.spawn(function()
+            task.wait(3)
+            hopToPopulated()
+        end)
+    end
+end)
+
+pcall(function()
     task.spawn(autoLoop)
 end)
 
-log("✅ NGPHU HUB - Rubik v16 đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v17 đã load! Bấm 🔥 để mở menu.")
