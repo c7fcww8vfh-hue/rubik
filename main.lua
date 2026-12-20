@@ -1,14 +1,13 @@
- --[[
+--[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v3 (Fix Mobile Controls Safe)
+    🔥 NGPHU HUB - RUBIK v4 (Touch Tap - Không dùng phím PC)
     ========================================================
-    - Tên menu: NGPHU HUB - Rubik
+    - Tên menu: NGHU HUB - Rubik
     - Bật 1 lần là chạy tự động
     - Tự quét đồng hồ đếm ngược -> về 0 là giải
-    - Tự đọc chuỗi phím mỗi ván
-    - Tự bấm Backspace nếu SAI CHÌA KHÓA
-    - FIX: Tự mở lại nút di chuyển Mobile (an toàn, không click ảo)
-    - Đã xoá chức năng Test Backspace
+    - TỰ QUÉT NÚT PHÍM TRÊN MÀN HÌNH & CHẠM TRỰC TIẾP (Touch)
+    - Hoạt động cả PvP (đấu người chơi) lẫn Huấn luyện
+    - Không giả lập phím PC -> KHÔNG mất nút di chuyển Mobile
     ========================================================
 ]]
 
@@ -16,7 +15,6 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local CoreGui = game:GetService("CoreGui")
-local GuiService = game:GetService("GuiService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -36,11 +34,6 @@ local State = {
     DetectedTimer = nil,
 }
 
-local KEY_MAP = {}
-for _, kc in pairs(Enum.KeyCode:GetEnumItems()) do
-    if #kc.Name == 1 then KEY_MAP[kc.Name:upper()] = kc end
-end
-
 -- ========================================================
 -- 🧰 UTILITIES
 -- ========================================================
@@ -55,28 +48,48 @@ local function log(txt)
     end)
 end
 
-local function pressKey(char, holdTime)
-    char = tostring(char):upper()
-    local kc = KEY_MAP[char]
-    if not kc then return end
+-- Giả lập CHẠM (Touch Tap) vào tọa độ X, Y trên màn hình
+-- Dùng cho game mobile/PvP nhận input trực tiếp từ màn hình
+local function touchTap(x, y)
     pcall(function()
-        VirtualInputManager:SendKeyEvent(true, kc, false, game)
-        task.wait(holdTime or 0.03)
-        VirtualInputManager:SendKeyEvent(false, kc, false, game)
+        -- 1. Gửi sự kiện Touch
+        VirtualInputManager:SendTouchEvent(
+            Enum.UserInputType.Touch,
+            Vector3.new(x, y, 0),
+            Vector3.new(0, 0, 0),
+            true,
+            game
+        )
+        task.wait(0.02)
+        VirtualInputManager:SendTouchEvent(
+            Enum.UserInputType.Touch,
+            Vector3.new(x, y, 0),
+            Vector3.new(0, 0, 0),
+            false,
+            game
+        )
+    end)
+
+    -- Dự phòng: gửi Mouse Button Event (một số game mobile dùng chuột ảo)
+    pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+        task.wait(0.02)
+        VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 0)
     end)
 end
 
-local function pressBackspace()
-    pcall(function()
-        local kc = Enum.KeyCode.Backspace
-        VirtualInputManager:SendKeyEvent(true, kc, false, game)
-        task.wait(0.04)
-        VirtualInputManager:SendKeyEvent(false, kc, false, game)
-    end)
+-- Giả lập chạm vào 1 GuiObject (TextButton/TextLabel)
+local function tapGuiObject(obj)
+    if not obj then return end
+    local pos = obj.AbsolutePosition
+    local size = obj.AbsoluteSize
+    local cx = pos.X + size.X / 2
+    local cy = pos.Y + size.Y / 2
+    touchTap(cx, cy)
 end
 
 -- ========================================================
--- 🔎 QUÉT MÀN HÌNH
+-- 🔎 QUÉT ĐỒNG HỒ ĐẾM NGƯỢC
 -- ========================================================
 local function scanTimer()
     local best = nil
@@ -111,23 +124,42 @@ local function scanTimer()
     return best
 end
 
-local function scanMoves()
-    local found = {}
+-- ========================================================
+-- 🔎 QUÉT CÁC NÚT PHÍM HIỂN THỊ TRÊN MÀN HÌNH
+-- ========================================================
+-- Trả về danh sách các object nút phím đang hiện trên màn hình
+-- Đã sắp xếp theo thứ tự từ trái -> phải, trên -> dưới
+-- (ưu tiên thanh chuỗi phím cần bấm ở trên cùng)
+local function scanButtonsOnScreen()
+    local validButtons = {}
+
+    -- Danh sách chữ cái có thể là phím
+    local validLetters = {}
+    for c in ("ABCDEFGHIJKLMNOPQRSTUVWXYZ"):gmatch(".") do
+        validLetters[c] = true
+    end
 
     local function scan(parent)
         if not parent then return end
         for _, obj in ipairs(parent:GetDescendants()) do
-            if (obj:IsA("TextLabel") or obj:IsA("TextButton")) and obj.Visible then
+            if (obj:IsA("TextButton") or obj:IsA("TextLabel")) and obj.Visible then
                 local text = obj.Text
-                if text and #text == 1 and text:match("%a") then
+                if text and #text == 1 and validLetters[text:upper()] then
                     local ap = obj.AbsolutePosition
                     local as = obj.AbsoluteSize
-                    if as.X >= 20 and as.X <= 110 and as.Y >= 20 and as.Y <= 90 and ap.Y < 250 then
-                        table.insert(found, {
-                            text = text:upper(),
-                            x = ap.X,
-                            y = ap.Y,
-                        })
+                    -- Chỉ lấy các ô vuông vừa phải, không lấy label chữ nhỏ
+                    if as.X >= 20 and as.X <= 150 and as.Y >= 20 and as.Y <= 150 then
+                        -- Lọc vùng màn hình hợp lệ
+                        if ap.X >= 0 and ap.Y >= 0 and ap.X < 1000 and ap.Y < 700 then
+                            table.insert(validButtons, {
+                                obj = obj,
+                                text = text:upper(),
+                                x = ap.X,
+                                y = ap.Y,
+                                w = as.X,
+                                h = as.Y,
+                            })
+                        end
                     end
                 end
             end
@@ -137,20 +169,20 @@ local function scanMoves()
     pcall(function() scan(PlayerGui) end)
     pcall(function() scan(CoreGui) end)
 
-    table.sort(found, function(a, b)
+    -- Sắp xếp theo Y (hàng) rồi X (cột) để đúng thứ tự trái -> phải
+    table.sort(validButtons, function(a, b)
         if math.abs(a.y - b.y) < 25 then
             return a.x < b.x
         end
         return a.y < b.y
     end)
 
-    local moves = {}
-    for _, item in ipairs(found) do
-        table.insert(moves, item.text)
-    end
-    return moves
+    return validButtons
 end
 
+-- ========================================================
+-- 🔎 QUÉT "SAI CHÌA KHÓA" -> TÌM NÚT HỦY/BACKSPACE ĐỂ CHẠM
+-- ========================================================
 local function scanWrongKey()
     local wrong = false
     local function scan(parent)
@@ -158,7 +190,7 @@ local function scanWrongKey()
         for _, obj in ipairs(parent:GetDescendants()) do
             if obj:IsA("TextLabel") and obj.Visible then
                 local t = obj.Text
-                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")) then
+                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace") or t:find("HOÀN TÁC")) then
                     wrong = true
                     return
                 end
@@ -170,97 +202,70 @@ local function scanWrongKey()
     return wrong
 end
 
--- ========================================================
--- 📱 FIX MOBILE CONTROLS (SAFE)
--- ========================================================
--- Chỉ ép bật lại TouchGui, KHÔNG gửi click ảo.
-local function restoreMobileControls()
-    local restored = false
-
-    -- 1. Bật lại TouchGui trong PlayerGui (chứa joystick + nhảy)
-    pcall(function()
-        local touchGui = PlayerGui:FindFirstChild("TouchGui")
-        if touchGui and touchGui:IsA("ScreenGui") then
-            touchGui.Enabled = true
-            restored = true
-        end
-    end)
-
-    -- 2. Bật lại TouchGui trong CoreGui (nếu có)
-    pcall(function()
-        local coreTouch = CoreGui:FindFirstChild("TouchGui")
-        if coreTouch and coreTouch:IsA("ScreenGui") then
-            coreTouch.Enabled = true
-            restored = true
-        end
-    end)
-
-    -- 3. Bật lại các GuiObject con bên trong TouchGui
-    pcall(function()
-        local touchGui = PlayerGui:FindFirstChild("TouchGui")
-        if touchGui then
-            for _, d in ipairs(touchGui:GetDescendants()) do
-                if d:IsA("GuiObject") then
-                    d.Visible = true
+-- Tìm nút "Hủy" / "Backspace" trên màn hình để chạm
+local function findBackspaceButton()
+    local result = nil
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if (obj:IsA("TextButton") or obj:IsA("TextLabel")) and obj.Visible then
+                local t = obj.Text
+                if t and (t:find("Hủy") or t:find("HỦY") or t:find("Backspace") or t:find("⌫")) then
+                    result = obj
+                    return
                 end
             end
         end
-    end)
-
-    -- 4. Đóng inspect menu nếu đang mở
-    pcall(function()
-        GuiService:CloseInspectMenu()
-    end)
-
-    -- 5. Reset trạng thái chuột (nếu bị kẹt do input PC)
-    pcall(function()
-        UserInputService.MouseIconEnabled = true
-    end)
-
-    if restored then
-        log("📱 Đã khôi phục nút di chuyển Mobile!")
-    else
-        log("⚠️ Không tìm thấy TouchGui để khôi phục!")
     end
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+    return result
 end
 
 -- ========================================================
--- 🚀 AUTO SOLVE
+-- 🚀 AUTO SOLVE (TOUCH TAP)
 -- ========================================================
-local function doSolve(moves)
+local function doSolve(buttons)
     if State.Solving then return end
     State.Solving = true
 
-    local n = #moves
+    local n = #buttons
     local total = math.clamp(State.TotalTime, State.MinTime, State.MaxTime)
     local delay = total / n
-    local hold = math.min(0.04, delay * 0.4)
 
-    log(string.format("▶️ Giải %d phím trong %ds (%.3fs/phím)", n, total, delay))
-    UpdateStatus(string.format("▶️ Đang giải (%d phím)", n))
+    log(string.format("▶️ Chạm %d nút trong %ds (%.3fs/nút)", n, total, delay))
+    UpdateStatus(string.format("▶️ Đang giải (%d nút)", n))
 
-    for i, ch in ipairs(moves) do
+    for i, btn in ipairs(buttons) do
         if not State.Enabled then break end
-        pressKey(ch, hold)
-        UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, ch))
+
+        -- Chạm trực tiếp vào nút trên màn hình
+        tapGuiObject(btn.obj)
+
+        UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, btn.text))
         task.wait(delay)
     end
 
     State.Solving = false
     State.LastSolveAt = tick()
-    State.LastMoves = table.concat(moves, "")
+    State.LastMoves = ""
     log("✅ Hoàn tất ván!")
 end
 
 local function autoLoop()
     while true do
         if State.Enabled then
+            -- 1. Phát hiện SAI -> chạm nút Hủy/Backspace
             if not State.Solving and scanWrongKey() then
-                pressBackspace()
-                UpdateStatus("⚠️ Phát hiện SAI -> Backspace")
-                task.wait(0.5)
+                local bs = findBackspaceButton()
+                if bs then
+                    tapGuiObject(bs)
+                    UpdateStatus("⚠️ Phát hiện SAI -> chạm Hủy")
+                end
+                task.wait(0.6)
             end
 
+            -- 2. Quét đồng hồ
             local timer = scanTimer()
             State.DetectedTimer = timer
 
@@ -270,13 +275,18 @@ local function autoLoop()
                 UpdateStatus("🔍 Đang tìm đồng hồ...")
             end
 
+            -- 3. Đồng hồ về 0 -> quét các nút phím & giải
             if timer and timer <= 0.15 and not State.Solving and not State.Running then
-                local moves = scanMoves()
-                local movesStr = table.concat(moves, "")
+                -- Đợi 1 chút cho các nút phím xuất hiện trên màn hình
+                task.wait(0.1)
 
-                if #moves > 0 and (movesStr ~= State.LastMoves or (tick() - State.LastSolveAt) > 3) then
+                local buttons = scanButtonsOnScreen()
+                local movesStr = ""
+                for _, b in ipairs(buttons) do movesStr = movesStr .. b.text end
+
+                if #buttons > 0 and (movesStr ~= State.LastMoves or (tick() - State.LastSolveAt) > 3) then
                     State.Running = true
-                    doSolve(moves)
+                    doSolve(buttons)
                     State.Running = false
                 end
             end
@@ -289,7 +299,7 @@ local function autoLoop()
 end
 
 -- ========================================================
--- 🎨 UI: NGHU HUB - RUBIK
+-- 🎨 UI: NGHU HUB - RUBIK (Redz style)
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -324,7 +334,7 @@ OpenStroke.Transparency = 0.2
 
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 340)
+Menu.Size = UDim2.new(0, 280, 0, 320)
 Menu.Position = UDim2.new(0, 16, 0, 220)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -429,29 +439,27 @@ Status.TextWrapped = true
 Status.Parent = Menu
 
 function UpdateStatus(txt)
-    if Status then
-        Status.Text = txt
-    end
+    if Status then Status.Text = txt end
 end
 
--- Nút Fix Mobile thủ công
-local FixMobileBtn = Instance.new("TextButton")
-FixMobileBtn.Size = UDim2.new(1, -24, 0, 34)
-FixMobileBtn.Position = UDim2.new(0, 12, 0, 195)
-FixMobileBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
-FixMobileBtn.Text = "🔄 Khôi phục nút di chuyển Mobile"
-FixMobileBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-FixMobileBtn.TextSize = 12
-FixMobileBtn.Font = Enum.Font.GothamMedium
-FixMobileBtn.AutoButtonColor = false
-FixMobileBtn.Parent = Menu
-Instance.new("UICorner", FixMobileBtn).CornerRadius = UDim.new(0, 8)
+-- Nút Test chạm (để kiểm tra touch hoạt động)
+local TestTapBtn = Instance.new("TextButton")
+TestTapBtn.Size = UDim2.new(1, -24, 0, 34)
+TestTapBtn.Position = UDim2.new(0, 12, 0, 195)
+TestTapBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
+TestTapBtn.Text = "🧪 Test quét nút trên màn hình"
+TestTapBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+TestTapBtn.TextSize = 12
+TestTapBtn.Font = Enum.Font.GothamMedium
+TestTapBtn.AutoButtonColor = false
+TestTapBtn.Parent = Menu
+Instance.new("UICorner", TestTapBtn).CornerRadius = UDim.new(0, 8)
 
 local Hint = Instance.new("TextLabel")
-Hint.Size = UDim2.new(1, -24, 0, 75)
+Hint.Size = UDim2.new(1, -24, 0, 60)
 Hint.Position = UDim2.new(0, 12, 0, 238)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Bật AUTO 1 lần, chỉnh thời gian (2-20s).\nTắt AUTO -> tự khôi phục nút Mobile.\nNếu nút vẫn mất, bấm nút xanh trên."
+Hint.Text = "💡 Bật AUTO 1 lần. Script tự quét đồng hồ,\nđồng hồ về 0 -> tự chạm nút phím trên màn hình.\nHoạt động cả PvP."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -596,19 +604,25 @@ AutoToggle.MouseButton1Click:Connect(function()
     if State.Enabled then
         AutoToggle.Text = "▶ AUTO: BẬT (Đang chạy)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
-        log("✅ Auto đã BẬT - Chờ đồng hồ về 0 để giải...")
+        log("✅ Auto đã BẬT - Chờ đồng hồ về 0...")
     else
         AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
         AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
         log("⛔ Auto đã TẮT")
-        task.wait(0.2)
-        restoreMobileControls()
     end
 end)
 
-FixMobileBtn.MouseButton1Click:Connect(function()
-    restoreMobileControls()
-    UpdateStatus("📱 Đã khôi phục nút Mobile!")
+TestTapBtn.MouseButton1Click:Connect(function()
+    local buttons = scanButtonsOnScreen()
+    if #buttons > 0 then
+        local txt = ""
+        for _, b in ipairs(buttons) do
+            txt = txt .. b.text .. " "
+        end
+        UpdateStatus("🔎 Tìm thấy " .. #buttons .. " nút: " .. txt)
+    else
+        UpdateStatus("⚠️ Không quét được nút nào trên màn hình!")
+    end
 end)
 
 -- ========================================================
@@ -616,4 +630,4 @@ end)
 -- ========================================================
 task.spawn(autoLoop)
 
-log("✅ NGPHU HUB - Rubik đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v4 (Touch) đã load! Bấm 🔥 để mở menu.")
