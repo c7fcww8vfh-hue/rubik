@@ -1,11 +1,13 @@
 --[[
     ========================================================
-    🔥 REDZ STYLE AUTO RUBIK SOLVER (Delta X Mobile)
+    🔥 NGHU HUB - RUBIK (Auto Countdown & Auto Solve)
     ========================================================
-    - Giao diện Dark Redz UI (bo góc, mượt, kéo thả)
-    - Đọc chuỗi phím thật trên màn hình (ưu tiên đúng)
-    - Tự động gửi Backspace nếu game báo SAI
-    - Tốc độ 2s - 20s
+    - Tên menu: NGHU HUB - Rubik
+    - Bật 1 lần là chạy tự động mãi mãi
+    - Tự quét đồng hồ đếm ngược của trận đấu -> về 0 là giải
+    - Tự đọc chuỗi phím mỗi ván
+    - Tự bấm Backspace nếu game báo SAI CHÌA KHÓA
+    - Chỉ cần chỉnh thời gian giải (2s - 20s)
     ========================================================
 ]]
 
@@ -13,6 +15,7 @@ local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local CoreGui = game:GetService("CoreGui")
+local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -21,15 +24,16 @@ local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 -- ⚙️ STATE
 -- ========================================================
 local State = {
-    Running = false,
-    Stop = false,
+    Enabled = false,          -- Bật/tắt toàn bộ auto
+    Running = false,          -- Đang trong tiến trình giải
+    Solving = false,          -- Đang bấm phím
+    TotalTime = 8,            -- Thời gian giải (2 - 20s)
     MinTime = 2,
     MaxTime = 20,
-    CurrentTime = 8,
-    Countdown = 2,
-    AutoBackspace = true,
-    AutoScan = true,
-    Moves = {},
+    LastMoves = "",
+    LastSolveAt = 0,
+    DetectedTimer = nil,      -- Giá trị đồng hồ đọc được
+    WaitingForStart = false,  -- Đang chờ đồng hồ về 0
 }
 
 -- KeyCode map
@@ -37,16 +41,15 @@ local KEY_MAP = {}
 for _, kc in pairs(Enum.KeyCode:GetEnumItems()) do
     if #kc.Name == 1 then KEY_MAP[kc.Name:upper()] = kc end
 end
-KEY_MAP[" "] = Enum.KeyCode.Space
 
 -- ========================================================
 -- 🧰 UTILITIES
 -- ========================================================
 local function log(txt)
-    print("[RedzRubik] " .. txt)
+    print("[NGPHU HUB] " .. txt)
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "Redz Rubik",
+            Title = "NGPHU HUB - Rubik",
             Text = txt,
             Duration = 2
         })
@@ -74,8 +77,47 @@ local function pressBackspace()
 end
 
 -- ========================================================
--- 🔎 AUTO SCAN: ĐỌC CHUỖI PHÍM TRÊN MÀN HÌNH
+-- 🔎 QUÉT MÀN HÌNH: TÌM ĐỒNG HỒ & CHUỖI PHÍM
 -- ========================================================
+-- Trả về: number (giây) nếu tìm thấy đồng hồ, nil nếu không
+local function scanTimer()
+    local best = nil
+
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if obj:IsA("TextLabel") and obj.Visible then
+                local text = obj.Text
+                if text then
+                    -- Định dạng số thập phân: 2.43, 25.93, 10.5...
+                    local num = text:match("^%s*(%d+%.%d+)%s*$")
+                    if num then
+                        local v = tonumber(num)
+                        -- Đồng hồ đếm ngược trong game thường < 60 giây
+                        if v and v >= 0 and v < 60 then
+                            local ap = obj.AbsolutePosition
+                            local as = obj.AbsoluteSize
+                            -- Vùng đồng hồ nằm bên trái màn hình (x < 40% width)
+                            -- hoặc kích thước chữ lớn
+                            if as.X > 40 and ap.X < 600 then
+                                if not best or v < best then
+                                    best = v
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+
+    return best
+end
+
+-- Quét chuỗi phím (các ô chữ cái đơn ở thanh trên cùng)
 local function scanMoves()
     local found = {}
 
@@ -87,7 +129,6 @@ local function scanMoves()
                 if text and #text == 1 and text:match("%a") then
                     local ap = obj.AbsolutePosition
                     local as = obj.AbsoluteSize
-                    -- Vùng thanh phím (nửa trên màn hình, ô vuông nhỏ)
                     if as.X >= 20 and as.X <= 110 and as.Y >= 20 and as.Y <= 90 and ap.Y < 250 then
                         table.insert(found, {
                             text = text:upper(),
@@ -103,7 +144,6 @@ local function scanMoves()
     pcall(function() scan(PlayerGui) end)
     pcall(function() scan(CoreGui) end)
 
-    -- Sắp xếp theo hàng ngang (ưu tiên Y trước, X sau)
     table.sort(found, function(a, b)
         if math.abs(a.y - b.y) < 25 then
             return a.x < b.x
@@ -118,89 +158,112 @@ local function scanMoves()
     return moves
 end
 
--- ========================================================
--- 🚀 SOLVE ENGINE
--- ========================================================
-local function runSolve()
-    if State.Running then return end
-    State.Running = true
-    State.Stop = false
-
-    -- Lấy moves
-    local moves
-    if State.AutoScan then
-        moves = scanMoves()
-        if #moves == 0 then
-            log("⚠️ Không đọc được phím, nhập tay!")
-            State.Running = false
-            return
-        end
-    else
-        moves = State.Moves
-    end
-
-    if #moves == 0 then
-        log("❌ Chưa có phím!")
-        State.Running = false
-        return
-    end
-
-    -- Đếm ngược
-    for i = State.Countdown, 1, -1 do
-        if State.Stop then State.Running = false return end
-        log("⏳ Bắt đầu sau " .. i .. "s")
-        task.wait(1)
-    end
-
-    local n = #moves
-    local total = math.clamp(State.CurrentTime, State.MinTime, State.MaxTime)
-    local delay = total / n
-    -- Thời gian giữ phím (không vượt quá delay)
-    local hold = math.min(0.04, delay * 0.4)
-
-    log(string.format("▶️ Giải %d phím trong %ds (%.3fs/phím)", n, total, delay))
-
-    for i, ch in ipairs(moves) do
-        if State.Stop then break end
-
-        pressKey(ch, hold)
-        task.wait(delay)
-
-        -- Nếu có lỗi và bật AutoBackspace -> gửi Backspace để hoàn tác
-        -- (Game thường báo "SAI CHÌA KHÓA!" và yêu cầu Backspace; ta chỉ gửi nếu delay đủ lâu)
-        if State.AutoBackspace and delay > 0.3 then
-            -- Có thể thêm kiểm tra UI chữ "SAI" ở đây, nhưng để đơn giản:
-            -- Nếu không có phản hồi, bỏ qua. (Người dùng có thể bật/tắt)
+-- Kiểm tra màn hình có chữ "SAI CHÌA KHÓA" không
+local function scanWrongKey()
+    local wrong = false
+    local function scan(parent)
+        if not parent then return end
+        for _, obj in ipairs(parent:GetDescendants()) do
+            if obj:IsA("TextLabel") and obj.Visible then
+                local t = obj.Text
+                if t and (t:find("SAI CHÌA KHÓA") or t:find("Nhấn phím Backspace")) then
+                    wrong = true
+                    return
+                end
+            end
         end
     end
-
-    if State.Stop then
-        log("⛔ Đã dừng!")
-    else
-        log("✅ Hoàn tất!")
-    end
-
-    State.Running = false
-    State.Stop = false
+    pcall(function() scan(PlayerGui) end)
+    pcall(function() scan(CoreGui) end)
+    return wrong
 end
 
 -- ========================================================
--- 🎨 REDZ UI
+-- 🚀 AUTO SOLVE LOOP
+-- ========================================================
+local function doSolve(moves)
+    if State.Solving then return end
+    State.Solving = true
+
+    local n = #moves
+    local total = math.clamp(State.TotalTime, State.MinTime, State.MaxTime)
+    local delay = total / n
+    local hold = math.min(0.04, delay * 0.4)
+
+    log(string.format("▶️ Giải %d phím trong %ds (%.3fs/phím)", n, total, delay))
+    UpdateStatus(string.format("▶️ Đang giải (%d phím)", n))
+
+    for i, ch in ipairs(moves) do
+        if not State.Enabled then break end
+        pressKey(ch, hold)
+        UpdateStatus(string.format("▶️ [%d/%d] %s", i, n, ch))
+        task.wait(delay)
+    end
+
+    State.Solving = false
+    State.LastSolveAt = tick()
+    State.LastMoves = table.concat(moves, "")
+    log("✅ Hoàn tất ván!")
+end
+
+-- Vòng lặp chính (chạy nền)
+local function autoLoop()
+    while true do
+        if State.Enabled then
+            -- 1. Nếu phát hiện SAI -> bấm Backspace
+            if not State.Solving and scanWrongKey() then
+                pressBackspace()
+                UpdateStatus("⚠️ Phát hiện SAI -> Backspace")
+                task.wait(0.5)
+            end
+
+            -- 2. Quét đồng hồ
+            local timer = scanTimer()
+            State.DetectedTimer = timer
+
+            if timer then
+                UpdateStatus(string.format("⏱️ Đồng hồ: %.2fs", timer))
+            else
+                UpdateStatus("🔍 Đang tìm đồng hồ...")
+            end
+
+            -- 3. Nếu đồng hồ về 0 (hoặc < 0.1) và không đang giải -> quét phím & giải
+            if timer and timer <= 0.15 and not State.Solving and not State.Running then
+                local moves = scanMoves()
+                local movesStr = table.concat(moves, "")
+
+                -- Chỉ giải nếu có phím và chuỗi khác lần trước (hoặc đã > 3s)
+                if #moves > 0 and (movesStr ~= State.LastMoves or (tick() - State.LastSolveAt) > 3) then
+                    State.Running = true
+                    doSolve(moves)
+                    State.Running = false
+                end
+            end
+        else
+            UpdateStatus("💤 Auto đang TẮT")
+        end
+
+        task.wait(0.15)
+    end
+end
+
+-- ========================================================
+-- 🎨 NGHU HUB UI
 -- ========================================================
 pcall(function()
-    local old = CoreGui:FindFirstChild("RedzRubikUI")
+    local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
     if old then old:Destroy() end
-    local old2 = PlayerGui:FindFirstChild("RedzRubikUI")
+    local old2 = PlayerGui:FindFirstChild("NGPHU_HUB_Rubik")
     if old2 then old2:Destroy() end
 end)
 
 local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "RedzRubikUI"
+ScreenGui.Name = "NGPHU_HUB_Rubik"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = CoreGui
 
--- Nút mở menu nổi (Redz icon)
+-- Nút mở menu
 local OpenBtn = Instance.new("TextButton")
 OpenBtn.Name = "OpenBtn"
 OpenBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -219,10 +282,10 @@ OpenStroke.Color = Color3.fromRGB(255, 50, 50)
 OpenStroke.Thickness = 2
 OpenStroke.Transparency = 0.2
 
--- Menu chính (Redz dark panel)
+-- Menu chính
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
-Menu.Size = UDim2.new(0, 280, 0, 360)
+Menu.Size = UDim2.new(0, 280, 0, 350)
 Menu.Position = UDim2.new(0, 16, 0, 220)
 Menu.BackgroundColor3 = Color3.fromRGB(15, 15, 18)
 Menu.BorderSizePixel = 0
@@ -236,7 +299,7 @@ MenuStroke.Color = Color3.fromRGB(255, 45, 45)
 MenuStroke.Thickness = 1.5
 MenuStroke.Transparency = 0.3
 
--- Header (kéo được)
+-- Header
 local Header = Instance.new("Frame")
 Header.Name = "Header"
 Header.Size = UDim2.new(1, 0, 0, 42)
@@ -249,14 +312,13 @@ local Title = Instance.new("TextLabel")
 Title.Size = UDim2.new(1, -50, 1, 0)
 Title.Position = UDim2.new(0, 14, 0, 0)
 Title.BackgroundTransparency = 1
-Title.Text = "REDZ • RUBIK SOLVER"
+Title.Text = "NGPHU HUB - Rubik"
 Title.TextColor3 = Color3.fromRGB(255, 80, 80)
 Title.TextSize = 14
 Title.Font = Enum.Font.GothamBold
 Title.TextXAlignment = Enum.TextXAlignment.Left
 Title.Parent = Header
 
--- Nút thu nhỏ
 local MinBtn = Instance.new("TextButton")
 MinBtn.Size = UDim2.new(0, 28, 0, 28)
 MinBtn.Position = UDim2.new(1, -34, 0, 7)
@@ -269,62 +331,38 @@ MinBtn.AutoButtonColor = false
 MinBtn.Parent = Header
 Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
 
--- Tabs
-local TabBar = Instance.new("Frame")
-TabBar.Size = UDim2.new(1, -24, 0, 32)
-TabBar.Position = UDim2.new(0, 12, 0, 48)
-TabBar.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
-TabBar.BorderSizePixel = 0
-TabBar.Parent = Menu
-Instance.new("UICorner", TabBar).CornerRadius = UDim.new(0, 8)
+-- Toggle Auto (bật 1 lần)
+local AutoToggle = Instance.new("TextButton")
+AutoToggle.Size = UDim2.new(1, -24, 0, 40)
+AutoToggle.Position = UDim2.new(0, 12, 0, 52)
+AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
+AutoToggle.TextColor3 = Color3.fromRGB(255, 255, 255)
+AutoToggle.TextSize = 13
+AutoToggle.Font = Enum.Font.GothamBold
+AutoToggle.AutoButtonColor = false
+AutoToggle.Parent = Menu
+Instance.new("UICorner", AutoToggle).CornerRadius = UDim.new(0, 8)
 
-local function createTab(text, xRatio, widthRatio)
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(widthRatio, 0, 1, 0)
-    btn.Position = UDim2.new(xRatio, 0, 0, 0)
-    btn.BackgroundTransparency = 1
-    btn.Text = text
-    btn.TextColor3 = Color3.fromRGB(200, 200, 210)
-    btn.TextSize = 12
-    btn.Font = Enum.Font.GothamMedium
-    btn.Parent = TabBar
-    return btn
-end
-
-local TabMain = createTab("Main", 0, 0.5)
-local TabSettings = createTab("Settings", 0.5, 0.5)
-
--- Content Container
-local Content = Instance.new("Frame")
-Content.Size = UDim2.new(1, -24, 1, -90)
-Content.Position = UDim2.new(0, 12, 0, 88)
-Content.BackgroundTransparency = 1
-Content.Parent = Menu
-
--- === TAB MAIN ===
-local MainPage = Instance.new("Frame")
-MainPage.Size = UDim2.new(1, 0, 1, 0)
-MainPage.BackgroundTransparency = 1
-MainPage.Parent = Content
-
+-- Label thời gian
 local TimeLabel = Instance.new("TextLabel")
-TimeLabel.Size = UDim2.new(1, 0, 0, 22)
-TimeLabel.Position = UDim2.new(0, 0, 0, 0)
+TimeLabel.Size = UDim2.new(1, -24, 0, 22)
+TimeLabel.Position = UDim2.new(0, 12, 0, 102)
 TimeLabel.BackgroundTransparency = 1
-TimeLabel.Text = "⏱️ Thời gian giải: 8.0s"
+TimeLabel.Text = "⏱️ Thời gian giải: 8.0s (2s - 20s)"
 TimeLabel.TextColor3 = Color3.fromRGB(255, 200, 80)
 TimeLabel.TextSize = 12
 TimeLabel.Font = Enum.Font.Gotham
 TimeLabel.TextXAlignment = Enum.TextXAlignment.Left
-TimeLabel.Parent = MainPage
+TimeLabel.Parent = Menu
 
 -- Slider
 local SliderBg = Instance.new("Frame")
-SliderBg.Size = UDim2.new(1, 0, 0, 10)
-SliderBg.Position = UDim2.new(0, 0, 0, 26)
+SliderBg.Size = UDim2.new(1, -24, 0, 10)
+SliderBg.Position = UDim2.new(0, 12, 0, 128)
 SliderBg.BackgroundColor3 = Color3.fromRGB(45, 45, 55)
 SliderBg.BorderSizePixel = 0
-SliderBg.Parent = MainPage
+SliderBg.Parent = Menu
 Instance.new("UICorner", SliderBg).CornerRadius = UDim.new(1, 0)
 
 local SliderFill = Instance.new("Frame")
@@ -343,129 +381,67 @@ SliderKnob.ZIndex = 2
 SliderKnob.Parent = SliderBg
 Instance.new("UICorner", SliderKnob).CornerRadius = UDim.new(1, 0)
 
--- Moves TextBox
-local MovesBox = Instance.new("TextBox")
-MovesBox.Size = UDim2.new(1, 0, 0, 36)
-MovesBox.Position = UDim2.new(0, 0, 0, 48)
-MovesBox.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
-MovesBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-MovesBox.PlaceholderText = "Nhập phím: A I D K ..."
-MovesBox.Text = ""
-MovesBox.TextSize = 12
-MovesBox.Font = Enum.Font.Gotham
-MovesBox.ClearTextOnFocus = false
-MovesBox.Parent = MainPage
-Instance.new("UICorner", MovesBox).CornerRadius = UDim.new(0, 8)
-
--- Buttons row
-local ScanBtn = Instance.new("TextButton")
-ScanBtn.Size = UDim2.new(1, 0, 0, 34)
-ScanBtn.Position = UDim2.new(0, 0, 0, 92)
-ScanBtn.BackgroundColor3 = Color3.fromRGB(60, 45, 90)
-ScanBtn.Text = "🔍 Quét phím trên màn hình"
-ScanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-ScanBtn.TextSize = 12
-ScanBtn.Font = Enum.Font.GothamMedium
-ScanBtn.AutoButtonColor = false
-ScanBtn.Parent = MainPage
-Instance.new("UICorner", ScanBtn).CornerRadius = UDim.new(0, 8)
-
-local StartBtn = Instance.new("TextButton")
-StartBtn.Size = UDim2.new(0.5, -6, 0, 40)
-StartBtn.Position = UDim2.new(0, 0, 0, 134)
-StartBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
-StartBtn.Text = "▶ BẮT ĐẦU"
-StartBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-StartBtn.TextSize = 13
-StartBtn.Font = Enum.Font.GothamBold
-StartBtn.AutoButtonColor = false
-StartBtn.Parent = MainPage
-Instance.new("UICorner", StartBtn).CornerRadius = UDim.new(0, 10)
-
-local StopBtn = Instance.new("TextButton")
-StopBtn.Size = UDim2.new(0.5, -6, 0, 40)
-StopBtn.Position = UDim2.new(0.5, 6, 0, 134)
-StopBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
-StopBtn.Text = "⛔ DỪNG"
-StopBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-StopBtn.TextSize = 13
-StopBtn.Font = Enum.Font.GothamBold
-StopBtn.AutoButtonColor = false
-StopBtn.Parent = MainPage
-Instance.new("UICorner", StopBtn).CornerRadius = UDim.new(0, 10)
-
+-- Status
 local Status = Instance.new("TextLabel")
-Status.Size = UDim2.new(1, 0, 0, 34)
-Status.Position = UDim2.new(0, 0, 0, 182)
+Status.Size = UDim2.new(1, -24, 0, 36)
+Status.Position = UDim2.new(0, 12, 0, 150)
 Status.BackgroundTransparency = 1
-Status.Text = "Trạng thái: Chờ lệnh..."
+Status.Text = "💤 Auto đang TẮT"
 Status.TextColor3 = Color3.fromRGB(180, 180, 200)
 Status.TextSize = 11
 Status.Font = Enum.Font.Gotham
 Status.TextXAlignment = Enum.TextXAlignment.Left
 Status.TextWrapped = true
-Status.Parent = MainPage
+Status.Parent = Menu
 
--- === TAB SETTINGS ===
-local SettingsPage = Instance.new("Frame")
-SettingsPage.Size = UDim2.new(1, 0, 1, 0)
-SettingsPage.BackgroundTransparency = 1
-SettingsPage.Visible = false
-SettingsPage.Parent = Content
-
-local function createToggle(label, y, default)
-    local row = Instance.new("Frame")
-    row.Size = UDim2.new(1, 0, 0, 38)
-    row.Position = UDim2.new(0, 0, 0, y)
-    row.BackgroundColor3 = Color3.fromRGB(25, 25, 32)
-    row.BorderSizePixel = 0
-    row.Parent = SettingsPage
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
-
-    local lbl = Instance.new("TextLabel")
-    lbl.Size = UDim2.new(0.7, 0, 1, 0)
-    lbl.Position = UDim2.new(0, 10, 0, 0)
-    lbl.BackgroundTransparency = 1
-    lbl.Text = label
-    lbl.TextColor3 = Color3.fromRGB(230, 230, 240)
-    lbl.TextSize = 12
-    lbl.Font = Enum.Font.Gotham
-    lbl.TextXAlignment = Enum.TextXAlignment.Left
-    lbl.Parent = row
-
-    local btn = Instance.new("TextButton")
-    btn.Size = UDim2.new(0, 44, 0, 22)
-    btn.Position = UDim2.new(1, -52, 0.5, -11)
-    btn.BackgroundColor3 = default and Color3.fromRGB(0, 170, 100) or Color3.fromRGB(60, 60, 70)
-    btn.Text = default and "ON" or "OFF"
-    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btn.TextSize = 10
-    btn.Font = Enum.Font.GothamBold
-    btn.AutoButtonColor = false
-    btn.Parent = row
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
-
-    return btn
+-- Status update function (define after UI)
+function UpdateStatus(txt)
+    if Status then
+        Status.Text = txt
+    end
 end
 
-local AutoScanToggle = createToggle("Tự động quét phím", 0, true)
-local AutoBackspaceToggle = createToggle("Tự động Backspace khi sai", 38, true)
-local CountdownToggle = createToggle("Đếm ngược 2s", 76, true)
+-- Hướng dẫn
+local Hint = Instance.new("TextLabel")
+Hint.Size = UDim2.new(1, -24, 0, 80)
+Hint.Position = UDim2.new(0, 12, 0, 195)
+Hint.BackgroundTransparency = 1
+Hint.Text = "💡 Hướng dẫn:\n• Bật AUTO 1 lần\n• Chỉnh thời gian giải (2-20s)\n• Script tự quét đồng hồ đếm ngược\n• Đồng hồ về 0 -> tự động giải"
+Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
+Hint.TextSize = 11
+Hint.Font = Enum.Font.Gotham
+Hint.TextWrapped = true
+Hint.TextXAlignment = Enum.TextXAlignment.Left
+Hint.TextYAlignment = Enum.TextYAlignment.Top
+Hint.Parent = Menu
+
+-- Backspace test button
+local BackspaceBtn = Instance.new("TextButton")
+BackspaceBtn.Size = UDim2.new(1, -24, 0, 34)
+BackspaceBtn.Position = UDim2.new(0, 12, 0, 285)
+BackspaceBtn.BackgroundColor3 = Color3.fromRGB(180, 60, 60)
+BackspaceBtn.Text = "⌫ Test Backspace (nếu sai)"
+BackspaceBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+BackspaceBtn.TextSize = 12
+BackspaceBtn.Font = Enum.Font.GothamMedium
+BackspaceBtn.AutoButtonColor = false
+BackspaceBtn.Parent = Menu
+Instance.new("UICorner", BackspaceBtn).CornerRadius = UDim.new(0, 8)
 
 -- ========================================================
--- 🎚️ LOGIC SLIDER
+-- 🎚️ SLIDER LOGIC
 -- ========================================================
 local draggingSlider = false
 local function updateTimeFromRatio(ratio)
     ratio = math.clamp(ratio, 0, 1)
     local t = State.MinTime + ratio * (State.MaxTime - State.MinTime)
-    State.CurrentTime = t
+    State.TotalTime = t
     SliderFill.Size = UDim2.new(ratio, 0, 1, 0)
     SliderKnob.Position = UDim2.new(ratio, -9, 0.5, -9)
-    TimeLabel.Text = string.format("⏱️ Thời gian giải: %.1fs", t)
+    TimeLabel.Text = string.format("⏱️ Thời gian giải: %.1fs (2s - 20s)", t)
 end
 
-updateTimeFromRatio((State.CurrentTime - State.MinTime) / (State.MaxTime - State.MinTime))
+updateTimeFromRatio((State.TotalTime - State.MinTime) / (State.MaxTime - State.MinTime))
 
 local function handleSlider(input)
     local bgPos = SliderBg.AbsolutePosition.X
@@ -497,7 +473,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ========================================================
--- 🖐️ KÉO THẢ MENU & TOGGLE
+-- 🖐️ KÉO THẢ MENU & OPEN BTN
 -- ========================================================
 local draggingMenu, dragStart, menuStart
 
@@ -528,7 +504,7 @@ UserInputService.InputEnded:Connect(function(input)
     end
 end)
 
--- Kéo nút mở menu
+-- Kéo nút mở
 local draggingOpen, openStart, openStartPos
 OpenBtn.InputBegan:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1
@@ -557,7 +533,6 @@ UserInputService.InputEnded:Connect(function(input)
     end
 end)
 
--- Phân biệt click vs drag cho OpenBtn
 local openPressStart = nil
 OpenBtn.MouseButton1Down:Connect(function()
     openPressStart = OpenBtn.Position
@@ -583,78 +558,30 @@ MinBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ========================================================
--- TABS SWITCH
--- ========================================================
-local function setTab(active)
-    if active == "main" then
-        MainPage.Visible = true
-        SettingsPage.Visible = false
-        TabMain.TextColor3 = Color3.fromRGB(255, 255, 255)
-        TabSettings.TextColor3 = Color3.fromRGB(200, 200, 210)
-    else
-        MainPage.Visible = false
-        SettingsPage.Visible = true
-        TabMain.TextColor3 = Color3.fromRGB(200, 200, 210)
-        TabSettings.TextColor3 = Color3.fromRGB(255, 255, 255)
-    end
-end
-setTab("main")
-
-TabMain.MouseButton1Click:Connect(function() setTab("main") end)
-TabSettings.MouseButton1Click:Connect(function() setTab("settings") end)
-
--- ========================================================
 -- 🔘 BUTTON EVENTS
 -- ========================================================
-ScanBtn.MouseButton1Click:Connect(function()
-    Status.Text = "🔍 Đang quét..."
-    task.wait(0.1)
-    local moves = scanMoves()
-    if #moves > 0 then
-        MovesBox.Text = table.concat(moves, " ")
-        State.Moves = moves
-        Status.Text = string.format("✅ Đã đọc %d phím", #moves)
+AutoToggle.MouseButton1Click:Connect(function()
+    State.Enabled = not State.Enabled
+    if State.Enabled then
+        AutoToggle.Text = "▶ AUTO: BẬT (Đang chạy)"
+        AutoToggle.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
+        log("✅ Auto đã BẬT - Chờ đồng hồ về 0 để giải...")
     else
-        Status.Text = "⚠️ Không đọc được, nhập tay vào ô"
+        AutoToggle.Text = "⏸ AUTO: TẮT (Bấm để BẬT)"
+        AutoToggle.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+        State.Stop = true
+        log("⛔ Auto đã TẮT")
     end
 end)
 
-StartBtn.MouseButton1Click:Connect(function()
-    if State.Running then return end
-    local moves = {}
-    if State.AutoScan then
-        moves = scanMoves()
-    end
-    if #moves == 0 then
-        local txt = MovesBox.Text:upper():gsub("[^A-Z]", "")
-        for c in txt:gmatch(".") do table.insert(moves, c) end
-    end
-    if #moves == 0 then
-        Status.Text = "❌ Chưa có phím!"
-        return
-    end
-    State.Moves = moves
-    Status.Text = string.format("▶️ Bắt đầu (%d phím)", #moves)
-    task.spawn(runSolve)
+BackspaceBtn.MouseButton1Click:Connect(function()
+    pressBackspace()
+    UpdateStatus("⌫ Đã gửi Backspace")
 end)
 
-StopBtn.MouseButton1Click:Connect(function()
-    State.Stop = true
-    Status.Text = "⛔ Đã yêu cầu dừng..."
-end)
+-- ========================================================
+-- 🚀 KHỞI CHẠY AUTO LOOP
+-- ========================================================
+task.spawn(autoLoop)
 
--- Toggle logic
-local function bindToggle(btn, onChange)
-    btn.MouseButton1Click:Connect(function()
-        local on = btn.Text == "ON"
-        btn.Text = on and "OFF" or "ON"
-        btn.BackgroundColor3 = on and Color3.fromRGB(60, 60, 70) or Color3.fromRGB(0, 170, 100)
-        onChange(not on)
-    end)
-end
-
-bindToggle(AutoScanToggle, function(v) State.AutoScan = v end)
-bindToggle(AutoBackspaceToggle, function(v) State.AutoBackspace = v end)
-bindToggle(CountdownToggle, function(v) State.Countdown = v and 2 or 0 end)
-
-log("✅ Redz UI đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik đã load! Bấm 🔥 để mở menu.")
