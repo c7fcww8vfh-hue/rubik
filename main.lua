@@ -1,12 +1,11 @@
 --[[
     ========================================================
-    🔥 NGPHU HUB - RUBIK v14
+    🔥 NGPHU HUB - RUBIK v15 (Fix Menu Not Showing)
     ========================================================
-    - Fix timer: chỉ giải khi timer TĂNG LÊN (không nhận nhầm đếm ngược)
-    - Fix Server Hop: tạm bỏ chặn Teleport khi hop
-    - Hotkey F9 / nút ON-OFF bật tắt nhanh auto
-    - Nút 🔥 mở menu
-    - Anti-Ban, Stay Server, quét xanh/đỏ
+    - Menu hiện chắc chắn (vẽ UI trước, gắn logic sau)
+    - Timer chỉ giải khi TĂNG từ 0 (đã sửa)
+    - Server Hop: khôi phục Teleport gốc trước khi hop
+    - Hotkey F9 / nút ON-OFF
     ========================================================
 ]]
 
@@ -47,30 +46,29 @@ local State = {
 
     BackspaceCooldown = 0,
 
-    -- Timer
     LastTimerValue = nil,
-    TimerPhase = "unknown", -- "countdown" | "counting_up" | "unknown"
+    TimerPhase = "unknown",
     TimerStartedCountUp = false,
     TimerZeroSeen = false,
     LastTimerChangeAt = 0,
 
-    -- Server Hop
     AutoJoinPopulated = false,
     Joining = false,
     LastJoinAttempt = 0,
     JoinCooldown = 25,
 }
 
--- Lưu các hàm gốc của TeleportService để có thể khôi phục khi hop
-local OriginalTeleport = {
-    Teleport = TeleportService.Teleport,
-    TeleportToPlaceInstance = TeleportService.TeleportToPlaceInstance,
-    TeleportToPrivateServer = TeleportService.TeleportToPrivateServer,
-    TeleportToSpawnByName = TeleportService.TeleportToSpawnByName,
-    TeleportPartyAsync = TeleportService.TeleportPartyAsync,
-    TeleportAsync = TeleportService.TeleportAsync,
-    TeleportToInstanceAsync = TeleportService.TeleportToInstanceAsync,
-}
+-- Lưu hàm gốc TeleportService (bọc pcall an toàn)
+local OriginalTeleport = {}
+pcall(function()
+    OriginalTeleport.Teleport = TeleportService.Teleport
+    OriginalTeleport.TeleportToPlaceInstance = TeleportService.TeleportToPlaceInstance
+    OriginalTeleport.TeleportToPrivateServer = TeleportService.TeleportToPrivateServer
+    OriginalTeleport.TeleportToSpawnByName = TeleportService.TeleportToSpawnByName
+    OriginalTeleport.TeleportPartyAsync = TeleportService.TeleportPartyAsync
+    OriginalTeleport.TeleportAsync = TeleportService.TeleportAsync
+    OriginalTeleport.TeleportToInstanceAsync = TeleportService.TeleportToInstanceAsync
+end)
 
 local KEY_MAP = {}
 for _, kc in pairs(Enum.KeyCode:GetEnumItems()) do
@@ -164,7 +162,7 @@ local function unlockToMobile()
 end
 
 -- ========================================================
--- 🔒 STAY SERVER (CHẶN TELEPORT)
+-- 🔒 STAY SERVER
 -- ========================================================
 local function doBlockTeleport()
     local function noop() return Enum.TeleportResult.Failure end
@@ -178,13 +176,27 @@ local function doBlockTeleport()
 end
 
 local function doRestoreTeleport()
-    pcall(function() TeleportService.Teleport = OriginalTeleport.Teleport end)
-    pcall(function() TeleportService.TeleportToPlaceInstance = OriginalTeleport.TeleportToPlaceInstance end)
-    pcall(function() TeleportService.TeleportToPrivateServer = OriginalTeleport.TeleportToPrivateServer end)
-    pcall(function() TeleportService.TeleportToSpawnByName = OriginalTeleport.TeleportToSpawnByName end)
-    pcall(function() TeleportService.TeleportPartyAsync = OriginalTeleport.TeleportPartyAsync end)
-    pcall(function() TeleportService.TeleportAsync = OriginalTeleport.TeleportAsync end)
-    pcall(function() TeleportService.TeleportToInstanceAsync = OriginalTeleport.TeleportToInstanceAsync end)
+    if OriginalTeleport.Teleport then
+        pcall(function() TeleportService.Teleport = OriginalTeleport.Teleport end)
+    end
+    if OriginalTeleport.TeleportToPlaceInstance then
+        pcall(function() TeleportService.TeleportToPlaceInstance = OriginalTeleport.TeleportToPlaceInstance end)
+    end
+    if OriginalTeleport.TeleportToPrivateServer then
+        pcall(function() TeleportService.TeleportToPrivateServer = OriginalTeleport.TeleportToPrivateServer end)
+    end
+    if OriginalTeleport.TeleportToSpawnByName then
+        pcall(function() TeleportService.TeleportToSpawnByName = OriginalTeleport.TeleportToSpawnByName end)
+    end
+    if OriginalTeleport.TeleportPartyAsync then
+        pcall(function() TeleportService.TeleportPartyAsync = OriginalTeleport.TeleportPartyAsync end)
+    end
+    if OriginalTeleport.TeleportAsync then
+        pcall(function() TeleportService.TeleportAsync = OriginalTeleport.TeleportAsync end)
+    end
+    if OriginalTeleport.TeleportToInstanceAsync then
+        pcall(function() TeleportService.TeleportToInstanceAsync = OriginalTeleport.TeleportToInstanceAsync end)
+    end
 end
 
 local function blockTeleport()
@@ -206,7 +218,7 @@ local function checkServerIntegrity()
 end
 
 -- ========================================================
--- 🔄 SERVER HOP THỰC SỰ
+-- 🔄 SERVER HOP
 -- ========================================================
 local function getServerList()
     local servers = {}
@@ -239,34 +251,33 @@ end
 local function hopToServer(targetId, targetPlayers, targetMax)
     if State.Joining then return end
     State.Joining = true
+    log(string.format("🔄 Hop tới server %s (%d/%d)",
+        tostring(targetId), targetPlayers or 0, targetMax or 0), true)
+    UpdateStatus(string.format("🔄 Hop tới %s...", tostring(targetId)))
 
-    log(string.format("🔄 Đang hop tới server %s (%d/%d người)",
-        targetId, targetPlayers or 0, targetMax or 0), true)
-    UpdateStatus(string.format("🔄 Đang hop tới server %s...", tostring(targetId)))
-
-    -- BƯỚC QUAN TRỌNG: khôi phục TeleportService gốc để không bị noop
     doRestoreTeleport()
     State.ServerLocked = false
-
     task.wait(0.2)
 
     local ok, err = pcall(function()
-        OriginalTeleport.TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer)
+        local fn = OriginalTeleport.TeleportToPlaceInstance
+        if fn then
+            fn(TeleportService, game.PlaceId, targetId, LocalPlayer)
+        else
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, targetId, LocalPlayer)
+        end
     end)
 
     if not ok then
         log("❌ Lỗi teleport: " .. tostring(err), true)
     end
 
-    -- Chờ 4s. Nếu vẫn còn ở server cũ -> khóa lại (nếu StayServer bật)
     task.wait(4)
-
     if State.StayServer then
         State.LockedPlaceId = game.PlaceId
         State.LockedJobId = game.JobId
         blockTeleport()
     end
-
     State.Joining = false
 end
 
@@ -287,23 +298,22 @@ end
 local function hopToPopulated()
     if State.Joining then return end
     if tick() - State.LastJoinAttempt < State.JoinCooldown then
-        log("⏳ Chờ cooldown server hop...", true)
+        log("⏳ Cooldown Server Hop...", true)
         return
     end
     State.LastJoinAttempt = tick()
 
     local best = findMostPopulatedServer()
     if not best then
-        log("⚠️ Không tìm được server nào (API bị chặn).", true)
+        log("⚠️ Không tìm được server (API bị chặn).", true)
         UpdateStatus("⚠️ Không tìm được server đông!")
         return
     end
-
     hopToServer(best.id, best.playing, best.maxPlayers)
 end
 
 -- ========================================================
--- 🔎 TIMER (FIX CHÍNH)
+-- 🔎 TIMER (FIX)
 -- ========================================================
 local function scanTimer()
     local best = nil
@@ -332,7 +342,6 @@ local function scanTimer()
     return best
 end
 
--- LOGIC MỚI: Chỉ trả về true khi timer đang TĂNG LÊN từ 0
 local function updateTimerState()
     local v = scanTimer()
     if not v then return false end
@@ -341,7 +350,6 @@ local function updateTimerState()
     State.LastTimerValue = v
 
     if prev == nil then
-        -- Lần đầu thấy timer
         State.TimerPhase = (v > 0 and v <= 5) and "countdown" or "unknown"
         State.TimerStartedCountUp = false
         State.TimerZeroSeen = (v <= 0.05)
@@ -351,30 +359,22 @@ local function updateTimerState()
     local diff = v - prev
 
     if diff < -0.01 then
-        -- Timer giảm -> đang đếm ngược (5 -> 0)
         State.TimerPhase = "countdown"
         State.TimerStartedCountUp = false
-        if v <= 0.05 then
-            State.TimerZeroSeen = true
-        end
+        if v <= 0.05 then State.TimerZeroSeen = true end
         return false
     elseif diff > 0.01 then
-        -- Timer tăng -> đang chạy lên
-        -- CHỈ coi là "started" nếu trước đó đã thấy timer về ~0
-        -- HOẶC timer đang tăng từ vùng nhỏ (<= 0.5)
         if State.TimerZeroSeen or prev <= 0.5 or State.TimerPhase == "countdown" then
             State.TimerPhase = "counting_up"
             State.TimerStartedCountUp = true
             State.LastTimerChangeAt = tick()
             return true
         end
-        -- Timer tăng nhưng chưa qua 0 (có thể nhiễu) -> vẫn coi là counting_up
         State.TimerPhase = "counting_up"
         State.TimerStartedCountUp = true
         State.LastTimerChangeAt = tick()
         return true
     end
-
     return State.TimerStartedCountUp
 end
 
@@ -525,7 +525,6 @@ local function autoLoop()
                 local sequence = scanTargetSequence()
                 local seqStr = table.concat(sequence, "")
 
-                -- CHỈ GIẢI KHI timer thực sự tăng lên
                 if startedUp and #sequence > 0 and not State.Solving and not State.Running
                    and not hasRed and not wrongText then
                     local isNew = (seqStr ~= State.LastSequence)
@@ -538,9 +537,8 @@ local function autoLoop()
                     end
                 end
 
-                -- Status hiển thị
                 if State.TimerPhase == "countdown" then
-                    UpdateStatus(string.format("⏳ Đang đếm ngược... (%.2fs)", State.LastTimerValue or 0))
+                    UpdateStatus(string.format("⏳ Đếm ngược... (%.2fs)", State.LastTimerValue or 0))
                 elseif startedUp then
                     UpdateStatus(string.format("▶️ Đang chạy (%.2fs) - %d phím",
                         State.LastTimerValue or 0, #sequence))
@@ -557,7 +555,7 @@ local function autoLoop()
 end
 
 -- ========================================================
--- 🎨 UI
+-- 🎨 UI (VẼ TRƯỚC - GẮN LOGIC SAU)
 -- ========================================================
 pcall(function()
     local old = CoreGui:FindFirstChild("NGPHU_HUB_Rubik")
@@ -570,8 +568,13 @@ local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "NGPHU_HUB_Rubik"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = CoreGui
+-- Fallback: CoreGui có thể bị chặn -> thử PlayerGui
+local guiParentOk = pcall(function() ScreenGui.Parent = CoreGui end)
+if not guiParentOk or not ScreenGui.Parent then
+    pcall(function() ScreenGui.Parent = PlayerGui end)
+end
 
+-- Nút 🔥
 local OpenBtn = Instance.new("TextButton")
 OpenBtn.Name = "OpenBtn"
 OpenBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -589,6 +592,7 @@ OpenStroke.Color = Color3.fromRGB(255, 50, 50)
 OpenStroke.Thickness = 2
 OpenStroke.Transparency = 0.2
 
+-- Nút ON/OFF
 local QuickBtn = Instance.new("TextButton")
 QuickBtn.Name = "QuickBtn"
 QuickBtn.Size = UDim2.new(0, 52, 0, 52)
@@ -605,6 +609,7 @@ local QuickStroke = Instance.new("UIStroke", QuickBtn)
 QuickStroke.Color = Color3.fromRGB(120, 120, 130)
 QuickStroke.Thickness = 2
 
+-- Menu
 local Menu = Instance.new("Frame")
 Menu.Name = "Menu"
 Menu.Size = UDim2.new(0, 280, 0, 520)
@@ -718,7 +723,7 @@ local MobileBtn = Instance.new("TextButton")
 MobileBtn.Size = UDim2.new(1, -24, 0, 38)
 MobileBtn.Position = UDim2.new(0, 12, 0, 195)
 MobileBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 200)
-MobileBtn.Text = "📱 Chuyển sang Mobile (mở nút di chuyển)"
+MobileBtn.Text = "📱 Chuyển sang Mobile"
 MobileBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 MobileBtn.TextSize = 12
 MobileBtn.Font = Enum.Font.GothamBold
@@ -766,7 +771,7 @@ local JoinNowBtn = Instance.new("TextButton")
 JoinNowBtn.Size = UDim2.new(1, -24, 0, 34)
 JoinNowBtn.Position = UDim2.new(0, 12, 0, 360)
 JoinNowBtn.BackgroundColor3 = Color3.fromRGB(255, 140, 0)
-JoinNowBtn.Text = "🚀 Server Hop - Vào server đông nhất"
+JoinNowBtn.Text = "🚀 Server Hop - Vào server đông"
 JoinNowBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 JoinNowBtn.TextSize = 12
 JoinNowBtn.Font = Enum.Font.GothamBold
@@ -778,7 +783,7 @@ local Hint = Instance.new("TextLabel")
 Hint.Size = UDim2.new(1, -24, 0, 100)
 Hint.Position = UDim2.new(0, 12, 0, 402)
 Hint.BackgroundTransparency = 1
-Hint.Text = "💡 Chỉ giải khi timer TĂNG từ 0.\n⏳ Đếm ngược 5->0: không giải.\n🔄 Server Hop: khôi phục Teleport, hop, rồi khóa lại."
+Hint.Text = "💡 Chỉ giải khi timer TĂNG từ 0.\n⏳ Đếm ngược 5->0: không giải.\n🔄 Server Hop: khôi phục Teleport rồi hop.\n🔥 Menu | ON/OFF bật tắt nhanh (F9)."
 Hint.TextColor3 = Color3.fromRGB(130, 130, 150)
 Hint.TextSize = 11
 Hint.Font = Enum.Font.Gotham
@@ -832,7 +837,7 @@ UserInputService.InputEnded:Connect(function(input)
 end)
 
 -- ========================================================
--- 🖐️ KÉO THẢ & CLICK
+-- 🖐️ KÉO THẢ / CLICK
 -- ========================================================
 local function setupButton(btn, onClick)
     local startPos, startAbs, moved = nil, nil, false
@@ -867,11 +872,8 @@ local function setupButton(btn, onClick)
             local absSize = btn.AbsoluteSize
             local inBtn = input.Position.X >= absPos.X and input.Position.X <= absPos.X + absSize.X
                       and input.Position.Y >= absPos.Y and input.Position.Y <= absPos.Y + absSize.Y
-
             if not moved and inBtn and onClick then onClick() end
-            startPos = nil
-            startAbs = nil
-            moved = false
+            startPos, startAbs, moved = nil, nil, false
         end
     end)
 end
@@ -919,7 +921,6 @@ local function toggleAuto()
         QuickBtn.Text = "ON"
         QuickBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 100)
         QuickStroke.Color = Color3.fromRGB(0, 255, 130)
-        -- Reset timer state khi bật
         State.LastTimerValue = nil
         State.TimerStartedCountUp = false
         State.TimerZeroSeen = false
@@ -935,9 +936,7 @@ local function toggleAuto()
     end
 end
 
--- ========================================================
--- 🎨 SETUP NÚT
--- ========================================================
+-- Gắn sự kiện
 setupButton(OpenBtn, function()
     Menu.Visible = not Menu.Visible
     if Menu.Visible then
@@ -946,32 +945,19 @@ setupButton(OpenBtn, function()
     end
 end)
 
-setupButton(QuickBtn, function()
-    toggleAuto()
-end)
-
+setupButton(QuickBtn, function() toggleAuto() end)
 setupDragOnly(Header, Menu)
 
 MinBtn.MouseButton1Click:Connect(function()
     Menu.Visible = false
 end)
 
--- ========================================================
--- ⌨️ HOTKEY F9
--- ========================================================
 UserInputService.InputBegan:Connect(function(input, processed)
     if processed then return end
-    if input.KeyCode == Enum.KeyCode.F9 then
-        toggleAuto()
-    end
+    if input.KeyCode == Enum.KeyCode.F9 then toggleAuto() end
 end)
 
--- ========================================================
--- 🔘 BUTTON EVENTS
--- ========================================================
-AutoToggle.MouseButton1Click:Connect(function()
-    toggleAuto()
-end)
+AutoToggle.MouseButton1Click:Connect(function() toggleAuto() end)
 
 MobileBtn.MouseButton1Click:Connect(function()
     if State.Enabled then toggleAuto() end
@@ -1000,7 +986,6 @@ StayServerBtn.MouseButton1Click:Connect(function()
     else
         StayServerBtn.Text = "🔒 STAY SERVER: TẮT"
         StayServerBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
-        -- Khôi phục Teleport gốc
         doRestoreTeleport()
         State.ServerLocked = false
     end
@@ -1024,17 +1009,21 @@ end)
 -- ========================================================
 -- 🚀 KHỞI CHẠY
 -- ========================================================
--- Nếu StayServer bật ngay khi load, chặn teleport
-if State.StayServer then blockTeleport() end
+pcall(function()
+    if State.StayServer then blockTeleport() end
+end)
 
--- Nếu AutoJoin bật -> chờ 3s rồi hop
-if State.AutoJoinPopulated then
-    task.spawn(function()
-        task.wait(3)
-        hopToPopulated()
-    end)
-end
+pcall(function()
+    if State.AutoJoinPopulated then
+        task.spawn(function()
+            task.wait(3)
+            hopToPopulated()
+        end)
+    end
+end)
 
-task.spawn(autoLoop)
+pcall(function()
+    task.spawn(autoLoop)
+end)
 
-log("✅ NGPHU HUB - Rubik v14 đã load! Bấm 🔥 để mở menu.")
+log("✅ NGPHU HUB - Rubik v15 đã load! Bấm 🔥 để mở menu.")
